@@ -32,7 +32,7 @@ try {
     $databaseReady = $false
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         # TCP evita confundir el servidor temporal de inicializacion con el definitivo.
-        & docker exec mysql_server mysql --protocol=TCP -h127.0.0.1 -uroot -prootpass emqx_db -e 'SELECT 1;' *> $null
+        & docker exec mysql_server mysql '--protocol=TCP' '--host=127.0.0.1' '-uroot' '-prootpass' emqx_db -e 'SELECT 1;' *> $null
         if ($LASTEXITCODE -eq 0) { $databaseReady = $true; break }
         Start-Sleep -Seconds 2
     }
@@ -55,7 +55,19 @@ try {
     if (-not $brokerReady) { throw 'EMQX no estuvo disponible a tiempo. Revisa docker compose logs emqx.' }
 
     Invoke-Setup -ScriptPath (Join-Path $repoPath 'deploy/auth/provision_auth_db.ps1')
-    Invoke-Setup -ScriptPath (Join-Path $repoPath 'deploy/auth/configure_emqx_auth.ps1')
+    # Un volumen existente puede tener otra clave de consola. Una cuenta temporal
+    # permite configurar MQTT sin modificar la cuenta administrativa del usuario.
+    $setupUser = 'deploy_' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    $setupPass = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+    & docker exec emqx_broker emqx ctl admins add $setupUser $setupPass 'Temporary local deployment'
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear la cuenta temporal de configuracion EMQX.' }
+    try {
+        Invoke-Setup -ScriptPath (Join-Path $repoPath 'deploy/auth/configure_emqx_auth.ps1') -ScriptArgs @('-AdminUser', $setupUser, '-AdminPass', $setupPass)
+    } finally {
+        & docker exec emqx_broker emqx ctl admins del $setupUser
+        if ($LASTEXITCODE -ne 0) { Write-Warning "No se pudo retirar la cuenta temporal $setupUser." }
+        $setupPass = $null
+    }
     Invoke-Compose -ComposeArgs @('up', '-d', '--build', '--force-recreate', 'virtual_nodes')
     Invoke-Compose -ComposeArgs @('ps')
     Write-Host 'Servicios iniciados. Panel web: http://localhost:8086' -ForegroundColor Green

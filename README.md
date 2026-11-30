@@ -35,7 +35,7 @@ Desde la raíz del repositorio, con Docker Desktop iniciado:
 pwsh -File .\scripts\start.ps1
 ```
 
-El script conserva el `.env` existente, genera las contraseñas ausentes, inicia MySQL y EMQX, espera su disponibilidad, aplica la migración, configura autenticación y permisos y finalmente inicia el backend y el simulador. No borra los volúmenes de datos. En una instalación nueva, MySQL aplica primero `database/01_schema.sql` y después `database/02_esp32.sql` mediante los montajes de Compose.
+El script conserva el `.env` existente, genera las contraseñas ausentes, inicia MySQL y EMQX, espera su disponibilidad, aplica la migración, configura autenticación y permisos y finalmente inicia el backend y el simulador. Para configurar EMQX crea una cuenta administrativa temporal y la retira al terminar; conserva la contraseña de consola existente. No borra los volúmenes de datos. En una instalación nueva, MySQL aplica primero `database/01_schema.sql` y después `database/02_esp32.sql` mediante los montajes de Compose.
 
 Los nombres de usuario MQTT son los definidos por el aprovisionador (`esp32_nodes`, `backend_rules` y `mobile_monitor`). `.env.example` documenta las variables; el script de inicio genera `.env` automáticamente y sustituye los marcadores `CAMBIAR_POR_...` si se copió la plantilla.
 
@@ -48,7 +48,7 @@ Los nombres de usuario MQTT son los definidos por el aprovisionador (`esp32_node
 | phpMyAdmin | `http://localhost:8080` |
 | MySQL | `localhost:3307` |
 
-Los valores de administración del laboratorio siguen definidos en Compose: EMQX `admin` / `public`; MySQL `root` / `rootpass` y cuenta de aplicación `emqx_user` / `emqx_pass`. Esta configuración es para demostración en LAN privada; publicar en Internet requiere configurar TLS/WSS y cambiar esas credenciales.
+Los valores iniciales de administración del laboratorio están definidos en Compose: EMQX `admin` / `public`; MySQL `root` / `rootpass` y cuenta de aplicación `emqx_user` / `emqx_pass`. Un volumen existente de EMQX puede conservar una contraseña de consola distinta. Esta configuración es para demostración en LAN privada; publicar en Internet requiere configurar TLS/WSS y cambiar esas credenciales.
 
 ### Conectar el teléfono
 

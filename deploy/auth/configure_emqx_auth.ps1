@@ -196,7 +196,8 @@ $authzSourcePayload = @{
     username = $roUser
     password = $roPass
     pool_size = 8
-    query = "SELECT action, permission, topic FROM mqtt_acl WHERE (username = `${username} OR username = '`$all') AND (clientid IS NULL OR clientid = '' OR clientid = `${clientid}) ORDER BY id ASC"
+    # Evaluar permisos propios antes del rechazo global, incluso en bases existentes.
+    query = "SELECT action, permission, topic FROM mqtt_acl WHERE (username = `${username} OR username = '`$all') AND (clientid IS NULL OR clientid = '' OR clientid = `${clientid}) ORDER BY (username = '`$all') ASC, id ASC"
 } | ConvertTo-Json -Depth 5
 
 try {
