@@ -65,7 +65,7 @@ const DEFAULTS = {
   broker: 'ws://192.168.18.10:8084/mqtt',
   local: 'ws://127.0.0.1:8084/mqtt',
   user: 'mobile_monitor',
-  pass: 'Nu2eYr2W2tKbm92URpcB!2026',
+  pass: '',
 };
 
 // Valores de referencia obtenidos en el estudio experimental (cuentas ADC de 12 bits, GPIO 34).
@@ -934,7 +934,7 @@ function Main() {
           placeholderTextColor={p.inkFaint}
         />
         <Text style={s.small}>
-          El puerto 8084 corresponde a WebSockets para esta app; el ESP32 físico publica por el puerto TCP 1884.
+          El puerto 8084 corresponde a WebSockets para esta app; el ESP32 físico publica por el puerto TCP 1883.
         </Text>
 
         <Text style={s.label}>Usuario</Text>

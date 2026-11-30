@@ -15,12 +15,12 @@
 // 2. Broker MQTT (EMQX sobre el anfitrión Windows / Docker)
 // IMPORTANTE: NO usar "localhost" ni "127.0.0.1". Usar la IPv4 LAN de su PC (ej: 192.168.18.10)
 #define MQTT_BROKER_HOST      "192.168.18.10"  // Reemplazar con la IPv4 de ipconfig si cambia
-#define MQTT_BROKER_PORT      1884             // Puerto host TCP expuesto por docker-compose (1884 -> 1883)
+#define MQTT_BROKER_PORT      1883             // Puerto TCP del anfitrion publicado por Docker
 #define MQTT_CLIENT_ID        "ESP32_FISICO_UNT"
 
 // Autenticación MQTT configurada en MySQL (tabla mqtt_user):
 #define MQTT_USER             "esp32_nodes"
-#define MQTT_PASSWORD         "K6ASQLFTd655ub90Cfip!2026"
+#define MQTT_PASSWORD         "COPIAR_MQTT_PASS_NODES_DEL_ENV"
 
 // 3. Catálogo Ciberfísico y Tópicos
 #define DEVICE_ID             "ESP32_FISICO_UNT"

@@ -36,12 +36,14 @@ En **Tools -> Manage Libraries** (Gestor de Librerías), instalar:
 3. `DallasTemperature` (por Miles Burton) - Versión 3.9.0 o superior.
 
 ### Paso 3: Configurar Credenciales Locales
-1. En esta carpeta (`firmware_esp32/`), abrir `config.h`.
+1. Copiar `config.h.example` como `config.h` en esta carpeta y abrir la copia.
 2. Modificar:
    - `WIFI_SSID`: Nombre de tu red Wi-Fi (debe ser 2.4 GHz).
    - `WIFI_PASSWORD`: Contraseña de tu Wi-Fi.
    - `MQTT_BROKER_HOST`: La **dirección IPv4 LAN** de tu computadora con Docker (obtenida con `ipconfig`). **NO poner localhost ni 127.0.0.1**.
    - `MQTT_BROKER_PORT`: `1883`.
+   - `MQTT_USER`: `esp32_nodes`.
+   - `MQTT_PASSWORD`: valor de `MQTT_PASS_NODES` del archivo `.env` local, generado por `scripts/start.ps1`.
 
 ### Paso 4: Selección de Placa y Puerto
 - **Placa:** `DOIT ESP32 DEVKIT V1` o `ESP32 Dev Module`.

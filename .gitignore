@@ -47,3 +47,9 @@ build/
 *.bin
 *.hex
 *.elf
+
+# Archivo personal e historico excluido de la entrega
+.local/
+# Paquetes generados: compilar desde mobile-rn o descargar de Actions
+*.apk
+*.aab

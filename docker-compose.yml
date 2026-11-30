@@ -45,8 +45,8 @@ services:
       - "3307:3306"
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./bd_relacional.sql:/docker-entrypoint-initdb.d/init.sql:ro
-      - ./migration_esp32_fisico.sql:/docker-entrypoint-initdb.d/zz-migration_esp32_fisico.sql:ro
+      - ./database/01_schema.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./database/02_esp32.sql:/docker-entrypoint-initdb.d/zz-migration_esp32_fisico.sql:ro
     networks:
       - emqxnet
 
@@ -88,19 +88,7 @@ services:
       - MQTT_PASS_NODES=${MQTT_PASS_NODES}
       - MQTT_USER_BACKEND=${MQTT_USER_BACKEND:-backend_rules}
       - MQTT_PASS_BACKEND=${MQTT_PASS_BACKEND}
-      - SIMULATE_PHYSICAL_NODE=false  # True para simular nodo fisico si no hay hardware; False para conectar ESP32 real
-    networks:
-      - emqxnet
-
-  # Servidor Web Estático para Clientes de Publicación y Suscripción (Lab 07 Daniel)
-  web_clients:
-    image: nginx:1.27-alpine
-    container_name: web_clients_gui
-    restart: always
-    ports:
-      - "8085:80"
-    volumes:
-      - ./lab07/03_Daniel_Clientes_Web:/usr/share/nginx/html:ro
+      - SIMULATE_PHYSICAL_NODE=${SIMULATE_PHYSICAL_NODE:-false}  # True para simular nodo fisico si no hay hardware; False para conectar ESP32 real
     networks:
       - emqxnet
 

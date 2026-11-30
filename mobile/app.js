@@ -10,7 +10,7 @@
     TOPIC: 'cistern/+/telemetry',
     PORT: '8084',
     USER: 'mobile_monitor',
-    PASS: 'Nu2eYr2W2tKbm92URpcB!2026',
+    PASS: '',
     WIFI_HOST: '192.168.18.10',
   };
 

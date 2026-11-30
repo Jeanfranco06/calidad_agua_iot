@@ -317,7 +317,6 @@ def run_backend_rules():
         else:
             print(f"[BACKEND] Error al conectar con broker MQTT. Código: {rc}", flush=True)
     backend_client = mqtt.Client(client_id="BACKEND_RULES_ENGINE")
-    backend_client = mqtt.Client(client_id="BACKEND_RULES_ENGINE")
     if MQTT_BACKEND_USER and MQTT_BACKEND_PASS:
         backend_client.username_pw_set(MQTT_BACKEND_USER, MQTT_BACKEND_PASS)
 

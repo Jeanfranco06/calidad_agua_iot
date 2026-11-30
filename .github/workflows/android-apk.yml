@@ -2,7 +2,7 @@ name: Build React Native Android APK
 
 on:
   push:
-    branches: [feat/anthony]
+    branches: [master]
     paths:
       - "mobile-rn/**"
       - ".github/workflows/android-apk.yml"
