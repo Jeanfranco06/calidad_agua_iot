@@ -47,6 +47,7 @@ services:
       - mysql_data:/var/lib/mysql
       - ./database/01_schema.sql:/docker-entrypoint-initdb.d/init.sql:ro
       - ./database/02_esp32.sql:/docker-entrypoint-initdb.d/zz-migration_esp32_fisico.sql:ro
+      - ./database/03_trazabilidad.sql:/docker-entrypoint-initdb.d/zzz-migration_trazabilidad_u3.sql:ro
     networks:
       - emqxnet
 
@@ -89,6 +90,8 @@ services:
       - MQTT_USER_BACKEND=${MQTT_USER_BACKEND:-backend_rules}
       - MQTT_PASS_BACKEND=${MQTT_PASS_BACKEND}
       - SIMULATE_PHYSICAL_NODE=${SIMULATE_PHYSICAL_NODE:-false}  # True para simular nodo fisico si no hay hardware; False para conectar ESP32 real
+      - BACKEND_CLOCK_SYNC_STATUS=${BACKEND_CLOCK_SYNC_STATUS:-UNVERIFIED}
+      - BACKEND_CLOCK_EVIDENCE=${BACKEND_CLOCK_EVIDENCE:-}
     networks:
       - emqxnet
 

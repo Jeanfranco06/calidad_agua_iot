@@ -14,42 +14,17 @@ import {
 } from 'react-native';
 import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {connectMqtt, LinkStatus, MqttLiteHandle} from './src/mqttLite';
+import {
+  applyTelemetryEvent,
+  NodeData,
+  parseTelemetryPayload,
+  provenanceLabel,
+} from './src/telemetryParser';
 import {Palette, resolvePalette, ThemeMode} from './src/theme';
 
 // ============================================================================
 // Modelo de datos
 // ============================================================================
-interface Reading {
-  adc: number;
-  volt: number | null;
-  temp: number | null;
-  deltaSec: number | null;
-  at: number;
-}
-
-interface NodeData {
-  id: string;
-  location: string;
-  physical: boolean;
-  adc: number;
-  adcDerived: boolean;
-  voltage: number | null;
-  sensorVoltage: number | null;
-  temperature: number | null;
-  health: string;
-  ntpSynced: boolean | null;
-  trend: number;
-  minAdc: number;
-  maxAdc: number;
-  packetCount: number;
-  gapsDetected: number;
-  lastDeltaSec: number | null;
-  avgDeltaSec: number | null;
-  lastSeen: number;
-  history: Reading[];
-  raw: unknown;
-}
-
 interface LogLine {
   id: number;
   time: string;
@@ -125,6 +100,8 @@ const translateHealth = (h: string): {text: string; ok: boolean} => {
   if (code === 'OK') return {text: 'Operativo (OK)', ok: true};
   if (code.includes('DISCONNECTED')) return {text: 'Sonda desconectada o atenuación extrema', ok: false};
   if (code.includes('SHORT')) return {text: 'Cortocircuito o lectura nula (0 V)', ok: false};
+  if (code.includes('SATURATED')) return {text: 'ADC saturado (> 3.28 V)', ok: false};
+  if (code.includes('TEMP')) return {text: 'Sonda de temperatura fuera de rango', ok: false};
   if (code.includes('STANDBY')) return {text: 'En espera (Standby por regla backend)', ok: false};
   return {text: h, ok: false};
 };
@@ -271,10 +248,12 @@ function Main() {
   const [mix, setMix] = useState<number[]>([]);
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [total, setTotal] = useState(0);
+  const [receivedTotal, setReceivedTotal] = useState(0);
   const [totalGaps, setTotalGaps] = useState(0);
   const [rate, setRate] = useState(0);
 
   const handle = useRef<MqttLiteHandle | null>(null);
+  const nodesRef = useRef<Record<string, NodeData>>({});
   const counter = useRef(0);
   const logId = useRef(0);
 
@@ -297,111 +276,60 @@ function Main() {
 
   const onMessage = useCallback(
     (topic: string, payload: string) => {
-      const raw = JSON.parse(payload);
+      const parsed = parseTelemetryPayload(topic, payload);
+      if (!parsed) return;
       const now = Date.now();
-      const id = String(raw.device_id || topic.split('/')[1] || 'nodo');
-      const m = raw.metrics || {};
 
-      const volt =
-        typeof m.pin_voltage_v === 'number'
-          ? m.pin_voltage_v
-          : typeof m.sensor_voltage === 'number'
-          ? m.sensor_voltage
-          : null;
-      const sensorVolt =
-        typeof m.sensor_voltage_v === 'number'
-          ? m.sensor_voltage_v
-          : volt !== null
-          ? Number((volt * 2).toFixed(3))
-          : null;
+      const result = applyTelemetryEvent(nodesRef.current, parsed, now);
+      nodesRef.current = result.nextNodes;
+      setNodes(result.nextNodes);
+      setReceivedTotal(v => v + 1);
 
-      let adc: number;
-      let derived = false;
-      if (typeof m.adc_raw === 'number') {
-        adc = m.adc_raw;
-      } else if (volt !== null) {
-        adc = Math.round((volt / 3.3) * 4095);
-        derived = true;
-      } else {
-        return;
-      }
-      adc = Math.max(0, Math.min(4095, adc));
-
-      const temp = typeof m.temperature_c === 'number' ? m.temperature_c : null;
-      const origin = String(raw.origin || '').toUpperCase();
-      const physical =
-        origin.includes('FISICO') ||
-        origin.includes('PHYSICAL') ||
-        id.toUpperCase().includes('FISICO') ||
-        typeof m.adc_raw === 'number';
-      const ntpSynced = typeof raw.timestamp_synced === 'boolean' ? raw.timestamp_synced : null;
-
-      counter.current += 1;
-      setTotal(v => v + 1);
-      setMix(prev => [...prev, adc].slice(-36));
-
-      setNodes(prev => {
-        const old = prev[id];
-        let deltaSec: number | null = null;
-        let avgDelta = old?.avgDeltaSec ?? null;
-        let missedInGap = 0;
-
-        if (old) {
-          deltaSec = Math.max(0.1, Number(((now - old.lastSeen) / 1000).toFixed(1)));
-          const expected = old.avgDeltaSec ?? (physical ? 4.5 : 3.5);
-          if (deltaSec > Math.max(10, expected * 2.2)) {
-            missedInGap = Math.max(1, Math.round(deltaSec / expected) - 1);
-          } else if (deltaSec >= 0.8 && deltaSec <= 12) {
-            avgDelta = old.avgDeltaSec
-              ? Number((0.7 * old.avgDeltaSec + 0.3 * deltaSec).toFixed(1))
-              : deltaSec;
-          }
-        }
-
-        if (missedInGap > 0) {
-          setTotalGaps(g => g + missedInGap);
+      if (!result.accepted) {
+        if (result.reason === 'duplicate') {
           log(
-            `Salto temporal en ${id}: ${deltaSec?.toFixed(1)} s sin tramas (~${missedInGap} muestra${
-              missedInGap > 1 ? 's' : ''
-            } no recibida${missedInGap > 1 ? 's' : ''} en la APK)`,
+            `Evento duplicado omitido en ${parsed.id} (${parsed.eventId ?? 'sin event_id'})`,
+            'warn',
+          );
+        } else if (result.reason === 'out_of_order') {
+          log(
+            `Secuencia tardía anterior omitida en ${parsed.id} (${parsed.eventId ?? 'sin event_id'})`,
+            'warn',
+          );
+        } else if (result.reason === 'stale_boot') {
+          log(
+            `Mensaje retrasado de arranque anterior omitido en ${parsed.id} (${parsed.eventId ?? 'sin event_id'})`,
             'warn',
           );
         }
+        return;
+      }
 
-        const history = [
-          ...(old?.history ?? []),
-          {adc, volt, temp, deltaSec, at: now},
-        ].slice(-30);
-        const trend = old ? old.trend + 0.3 * (adc - old.trend) : adc;
-        const minAdc = old ? Math.min(old.minAdc, adc) : adc;
-        const maxAdc = old ? Math.max(old.maxAdc, adc) : adc;
+      // Solo eventos únicos aceptados en orden actualizan muestras, tasa y serie agregada.
+      counter.current += 1;
+      setTotal(v => v + 1);
+      setMix(prev => [...prev, parsed.adc].slice(-36));
 
-        return {
-          ...prev,
-          [id]: {
-            id,
-            location: String(raw.location || '—').replace(/_/g, ' '),
-            physical,
-            adc,
-            adcDerived: derived,
-            voltage: volt,
-            sensorVoltage: sensorVolt,
-            temperature: temp,
-            health: String(raw.hardware_health || 'OK'),
-            ntpSynced,
-            trend,
-            minAdc,
-            maxAdc,
-            packetCount: (old?.packetCount ?? 0) + 1,
-            gapsDetected: (old?.gapsDetected ?? 0) + missedInGap,
-            lastDeltaSec: deltaSec,
-            avgDeltaSec: avgDelta,
-            lastSeen: now,
-            history,
-            raw,
-          },
-        };
-      });
+      if (result.rebooted) {
+        log(`Reinicio detectado en ${parsed.id} (boot_id ${parsed.bootId})`, 'warn');
+      }
+      if (result.missedInGap > 0) {
+        setTotalGaps(g => g + result.missedInGap);
+        log(
+          `Salto de continuidad en ${parsed.id}: ${
+            result.deltaSec !== null ? `${result.deltaSec.toFixed(1)} s ` : ''
+          }(~${result.missedInGap} evento${result.missedInGap > 1 ? 's' : ''} ausente${
+            result.missedInGap > 1 ? 's' : ''
+          })`,
+          'warn',
+        );
+      }
+      if (parsed.tempRaw !== null && !parsed.tempValid) {
+        log(
+          `Temperatura inválida conservada en ${parsed.id}: ${parsed.tempRaw.toFixed(2)} °C crudo`,
+          'warn',
+        );
+      }
     },
     [log],
   );
@@ -655,7 +583,9 @@ function Main() {
           <Text style={s.metric}>
             {avg?.deltaSec != null ? `${avg.deltaSec.toFixed(1)} s` : rate > 0 ? `${rate}/s` : '—'}
           </Text>
-          <Text style={s.small}>{total} muestras en esta sesión</Text>
+          <Text style={s.small}>
+            {total} aceptadas · {receivedTotal} recibidas
+          </Text>
         </View>
       </View>
 
@@ -715,8 +645,8 @@ function Main() {
         <View style={s.divider} />
 
         <View style={s.kv}>
-          <Text style={s.kvKey}>Muestras recibidas en la APK</Text>
-          <Text style={s.kvVal}>{total}</Text>
+          <Text style={s.kvKey}>Muestras aceptadas / Mensajes recibidos</Text>
+          <Text style={s.kvVal}>{total} / {receivedTotal}</Text>
         </View>
         <View style={s.kv}>
           <Text style={s.kvKey}>Saltos temporales detectados (Δt &gt; 2.2×)</Text>
@@ -795,7 +725,7 @@ function Main() {
               </View>
               <View style={[s.badge, {backgroundColor: n.physical ? p.goodSoft : p.surfaceAlt}]}>
                 <Text style={[s.badgeText, {color: n.physical ? p.good : p.inkSoft}]}>
-                  {n.physical ? 'ESP32 Físico' : 'Simulación Virtual'}
+                  {provenanceLabel(n.provenance)}
                 </Text>
               </View>
             </View>
@@ -831,7 +761,7 @@ function Main() {
                 {fresh.label}
               </Text>
               <Text style={s.small}>
-                {n.packetCount} muestras · {n.gapsDetected === 0 ? 'sin saltos' : `${n.gapsDetected} saltos`}
+                {n.packetCount} aceptadas ({n.receivedCount} recib.) · {n.gapsDetected === 0 ? 'sin saltos' : `${n.gapsDetected} saltos`}
               </Text>
             </View>
             <Text style={[s.small, {marginTop: 4, color: hw.ok ? tone(d.tone) : p.bad}]}>
@@ -1056,8 +986,7 @@ function Main() {
               <View style={{flex: 1, paddingRight: 8}}>
                 <Text style={s.cardTitle}>{selectedNode.id}</Text>
                 <Text style={s.small}>
-                  {selectedNode.location} ·{' '}
-                  {selectedNode.physical ? 'Hardware ESP32 físico' : 'Simulación virtual'}
+                  {selectedNode.location} · {provenanceLabel(selectedNode.provenance)}
                 </Text>
               </View>
               <Pressable onPress={() => setSelected(null)} hitSlop={12}>
@@ -1102,7 +1031,11 @@ function Main() {
                       ? `${selectedNode.temperature.toFixed(1)} °C`
                       : '—'}
                   </Text>
-                  <Text style={s.small}>DS18B20 · GPIO 4</Text>
+                  <Text style={s.small}>
+                    {!selectedNode.tempValid && selectedNode.tempRaw != null
+                      ? `Inválida (${selectedNode.tempRaw.toFixed(1)} °C crudo)`
+                      : 'DS18B20 · GPIO 4'}
+                  </Text>
                 </View>
               </View>
 
@@ -1120,9 +1053,9 @@ function Main() {
                 </Text>
               </View>
               <View style={s.kv}>
-                <Text style={s.kvKey}>Muestras recibidas / Saltos Δt</Text>
+                <Text style={s.kvKey}>Muestras aceptadas / Recibidas / Saltos</Text>
                 <Text style={s.kvVal}>
-                  {selectedNode.packetCount} recibidas · {selectedNode.gapsDetected} saltos
+                  {selectedNode.packetCount} aceptadas ({selectedNode.receivedCount} recib.) · {selectedNode.gapsDetected} saltos
                 </Text>
               </View>
               <View style={s.kv}>
@@ -1146,14 +1079,13 @@ function Main() {
                   {translateHealth(selectedNode.health).text}
                 </Text>
               </View>
-              {selectedNode.ntpSynced !== null && (
-                <View style={s.kv}>
-                  <Text style={s.kvKey}>Sincronización reloj NTP</Text>
-                  <Text style={s.kvVal}>
-                    {selectedNode.ntpSynced ? 'Sincronizado (UTC-5)' : 'Pendiente'}
-                  </Text>
-                </View>
-              )}
+              <View style={s.kv}>
+                <Text style={s.kvKey}>Sincronización reloj / Evento</Text>
+                <Text style={s.kvVal}>
+                  {selectedNode.syncStatus}
+                  {selectedNode.eventId ? ` · ${selectedNode.eventId}` : ''}
+                </Text>
+              </View>
               <View style={s.kv}>
                 <Text style={s.kvKey}>Hora de última recepción</Text>
                 <Text style={s.kvVal}>{clock(selectedNode.lastSeen)}</Text>

@@ -39,10 +39,14 @@ try {
     if (-not $databaseReady) { throw 'MySQL no estuvo disponible a tiempo. Revisa docker compose logs mysql.' }
 
     # Los montajes initdb se ejecutan solo con un volumen vacio; aplicar tambien
-    # la migracion idempotente permite conservar una base de datos ya existente.
+    # las migraciones idempotentes permite conservar una base de datos ya existente.
     Get-Content -LiteralPath './database/02_esp32.sql' -Raw |
         & docker exec -i mysql_server mysql -uroot -prootpass emqx_db
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo aplicar la migracion de telemetria ESP32.' }
+
+    Get-Content -LiteralPath './database/03_trazabilidad.sql' -Raw |
+        & docker exec -i mysql_server mysql -uroot -prootpass emqx_db
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudo aplicar la migracion de trazabilidad U3.' }
 
     $brokerReady = $false
     for ($attempt = 0; $attempt -lt 60; $attempt++) {

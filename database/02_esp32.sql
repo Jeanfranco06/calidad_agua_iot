@@ -11,16 +11,11 @@
 
 USE emqx_db;
 
--- 1. Actualizar catálogo oficial de dispositivos hacia entorno doméstico
-INSERT INTO dispositivos (id_dispositivo, nombre_identificador, ubicacion, tipo_nodo, estado_operativo)
+-- 1. Registrar nodos físicos base sin sobrescribir nombre, ubicación, tipo ni estado de filas ya existentes
+INSERT IGNORE INTO dispositivos (id_dispositivo, nombre_identificador, ubicacion, tipo_nodo, estado_operativo)
 VALUES 
     ('ESP32_FISICO_UNT', 'Sensor Cisterna Hogar (ESP32 Físico)', 'Cisterna Hogar', 'FISICO_REAL', 'ACTIVO'),
-    ('ESP32_FISICO_HOGAR', 'Sensor Tanque Residencial (ESP32 DevKit V1)', 'Cisterna Hogar', 'FISICO_REAL', 'ACTIVO')
-ON DUPLICATE KEY UPDATE 
-    nombre_identificador = VALUES(nombre_identificador),
-    ubicacion = VALUES(ubicacion),
-    tipo_nodo = 'FISICO_REAL',
-    estado_operativo = 'ACTIVO';
+    ('ESP32_FISICO_HOGAR', 'Sensor Tanque Residencial (ESP32 DevKit V1)', 'Cisterna Hogar', 'FISICO_REAL', 'ACTIVO');
 
 -- 2. Modificaciones incrementales seguras en la tabla telemetria
 DELIMITER $$
@@ -58,13 +53,13 @@ BEGIN
             COMMENT '0 = No calibrada en laboratorio; 1 = Calibrada con estandares formazina';
     END IF;
 
-    -- Columna procedencia
+    -- Columna procedencia (no etiquetar filas históricas sin registro como físicas)
     IF NOT EXISTS (
         SELECT 1 FROM information_schema.COLUMNS 
         WHERE TABLE_SCHEMA = 'emqx_db' AND TABLE_NAME = 'telemetria' AND COLUMN_NAME = 'procedencia'
     ) THEN
-        ALTER TABLE telemetria ADD COLUMN procedencia ENUM('FISICO_REAL', 'VIRTUAL_DOCKER') DEFAULT 'FISICO_REAL' 
-            COMMENT 'Origen ciberfisico del registro';
+        ALTER TABLE telemetria ADD COLUMN procedencia ENUM('FISICO_REAL', 'VIRTUAL_DOCKER', 'DESCONOCIDO') NULL DEFAULT 'DESCONOCIDO' 
+            COMMENT 'Origen ciberfisico del registro (DESCONOCIDO para filas heredadas sin origen)';
     END IF;
 END$$
 
