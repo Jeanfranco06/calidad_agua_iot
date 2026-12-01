@@ -1,13 +1,13 @@
 {
-  "name": "TurbiSense IoT · Señal Óptica",
+  "name": "TurbiSense · Monitoreo",
   "short_name": "TurbiSense",
-  "description": "Monitoreo de la señal óptica asociada a turbidez en agua almacenada mediante IoT y regresión exploratoria",
+  "description": "Monitoreo de señal óptica y temperatura para el mantenimiento preventivo de cisternas y tanques",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#040810",
-  "theme_color": "#040810",
+  "background_color": "#F4F2EC",
+  "theme_color": "#F4F2EC",
   "icons": [
     {
       "src": "icon.svg",

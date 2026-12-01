@@ -1,382 +1,105 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="light">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#040810">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="description" content="TurbiSense IoT · Monitoreo de señal óptica asociada a turbidez en agua almacenada mediante IoT y regresión exploratoria">
-  <title>TurbiSense IoT · Monitoreo de Señal Óptica (ADC)</title>
-  
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F4F2EC">
+  <meta name="description" content="Monitoreo de señal óptica y temperatura para el mantenimiento preventivo de cisternas y tanques.">
+  <title>TurbiSense · Monitoreo</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.json">
-
-  <!-- Tipografía Profesional -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-  
-  <link rel="stylesheet" href="styles.css">
-  <script src="vendor/mqtt.min.js"></script>
-  <script defer src="app.js"></script>
+  <link rel="stylesheet" href="styles.css?v=3">
+  <script defer src="vendor/mqtt.min.js"></script>
+  <script defer src="app.js?v=3"></script>
 </head>
 <body>
-  <!-- Fondo Ambiental Ciberfísico -->
-  <div class="ambient-glow" aria-hidden="true">
-    <div class="glow-orb orb-1"></div>
-    <div class="glow-orb orb-2"></div>
-    <div class="glow-orb orb-3"></div>
-  </div>
-
-  <div class="app-viewport">
-    <!-- ESPACIADOR SEGURO SUPERIOR (NOTCH / STATUS BAR MOBILE FIX) -->
-    <div class="mobile-safe-top-spacer" aria-hidden="true"></div>
-
-    <!-- 1. NAVBAR SUPERIOR ERGONÓMICO -->
-    <header class="main-navbar">
-      <div class="brand-group">
-        <div class="brand-avatar-box">
-          <img src="icon.svg" alt="TurbiSense Logo" class="brand-logo-img">
-          <div class="avatar-ring"></div>
-        </div>
-        <div class="brand-meta">
-          <div class="brand-title-line">
-            <span class="brand-title-text">TURBISENSE</span>
-            <span class="brand-version-badge">IoT Lab UNT</span>
-          </div>
-          <span class="brand-subtitle-text">SEÑAL ÓPTICA INSTRUMENTAL & REGRESIÓN</span>
-        </div>
-      </div>
-
-      <div class="navbar-status-wrap">
-        <button class="live-status-pill" id="connStatusBtn" type="button" title="Estado del Enlace MQTT WebSocket">
-          <span class="status-pulse-dot"></span>
-          <span class="status-text" id="statusPillText">DESCONECTADO</span>
-          <span class="latency-text" id="latencyTag">-- ms</span>
-        </button>
-      </div>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><path d="M14 17h6m-3-3v6"/></symbol>
+    <symbol id="i-nodes" viewBox="0 0 24 24"><rect x="8" y="8" width="8" height="8" rx="2"/><path d="M10 3v5m4-5v5m-4 8v5m4-5v5M3 10h5m-5 4h5m8-4h5m-5 4h5"/></symbol>
+    <symbol id="i-log" viewBox="0 0 24 24"><path d="M8 5h11M8 12h11M8 19h11"/><circle cx="4" cy="5" r=".6"/><circle cx="4" cy="12" r=".6"/><circle cx="4" cy="19" r=".6"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-signal" viewBox="0 0 24 24"><path d="M3 13h4l3-8 4 14 3-7h4"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 13A8.6 8.6 0 0 1 11 3.5 8.6 8.6 0 1 0 20.5 13Z"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 3c-2 3-7 7.5-7 12a7 7 0 0 0 14 0c0-4.5-5-9-7-12Z"/><path d="M9 15a3 3 0 0 0 3 3"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main">Ir al contenido</a>
+  <div class="app-shell">
+    <header class="app-header">
+      <a class="brand" href="#resumen" aria-label="TurbiSense, ir al resumen">
+        <span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="#i-drop"/></svg></span>
+        <span><span class="brand-name">TurbiSense<span class="brand-period">.</span></span><span class="brand-caption">Señal óptica en agua almacenada</span></span>
+      </a>
+      <div class="header-end"><span class="environment-label">Panel de monitoreo</span><button class="connection-status" id="connectionStatus" type="button" data-state="idle"><span class="status-dot"></span><span id="connectionLabel">Sin conexión</span></button></div>
     </header>
-
-    <!-- NOTA METODOLÓGICA CIENTÍFICA (Transparencia Realista según Manuscrito) -->
-    <div class="science-notice-bar">
-      <span class="notice-icon">🔬</span>
-      <div class="notice-body">
-        <strong>ALCANCE INSTRUMENTAL:</strong>
-        <span>Monitoreo de cuentas del convertidor analógico-digital (ADC) y tensión en GPIO 34. Sin calibración metrológica NTU ni calificación sanitaria de potabilidad.</span>
-      </div>
-    </div>
-
-    <!-- 2. VISTAS DE PESTAÑAS (TAB VIEWS) -->
-    <main class="views-wrapper">
-      
-      <!-- PESTAÑA A: DASHBOARD DE ADQUISICIÓN Y REGRESIÓN -->
-      <section class="tab-view active" id="viewDashboard">
-        
-        <!-- Tarjeta Hero: Caracterización de la Señal Óptica (ADC) -->
-        <article class="hero-signal-card">
-          <div class="signal-card-ambient"></div>
-          <div class="hero-top-row">
-            <div>
-              <span class="eyebrow-science">TRANSDUCCIÓN ÓPTICA · TS-300B + ESP32</span>
-              <h1 class="hero-main-title">Respuesta Instrumental (ADC)</h1>
-            </div>
-            <div class="experimental-badge" id="experimentalBadge">
-              <span class="badge-dot"></span>
-              <span class="badge-label" id="experimentalBadgeLabel">SESIÓN EXPERIMENTAL</span>
-            </div>
-          </div>
-
-          <div class="hero-data-row">
-            <div class="hero-adc-block">
-              <span class="signal-tag">VALOR PROMEDIO INSTANTÁNEO</span>
-              <div class="adc-score-row">
-                <span class="adc-score-num" id="heroAdcValue">--</span>
-                <span class="adc-score-unit">cuentas ADC</span>
-              </div>
-              <span class="adc-status-caption" id="heroAdcStatus">Presiona "Conectar" para recibir lecturas</span>
-            </div>
-
-            <div class="hero-bench-col">
-              <div class="bench-item">
-                <span class="bench-label">TENSIÓN PIN GPIO 34</span>
-                <strong class="bench-val" id="heroVoltageVal">-- <span class="u">V</span></strong>
-              </div>
-              <div class="bench-item">
-                <span class="bench-label">TEMPERATURA DS18B20</span>
-                <strong class="bench-val text-cyan" id="heroTempVal">-- <span class="u">°C</span></strong>
-              </div>
-              <div class="bench-item">
-                <span class="bench-label">PREVISIÓN RIDGE (h=5)</span>
-                <strong class="bench-val text-mint" id="heroRidgeVal">-- <span class="u">cuentas</span></strong>
-              </div>
-            </div>
-          </div>
-
-          <!-- Escala Visual de Rango ADC (0 a 4095 cuentas) -->
-          <div class="adc-range-track-wrap">
-            <div class="adc-range-markers">
-              <span>0 (Disp. Máx / Falla)</span>
-              <span>1882 (S2: Sedimento)</span>
-              <span>2133 (S1: Limpia)</span>
-              <span>4095 (Vcc)</span>
-            </div>
-            <div class="adc-track-bar">
-              <div class="adc-track-indicator" id="adcTrackIndicator" style="left: 50%;"></div>
-            </div>
-          </div>
-
-          <div class="hero-footer-benchmark">
-            <span class="bench-pill">Línea Base S1: ~2133 cuentas</span>
-            <span class="bench-pill">Sedimento S2: ~1882 cuentas</span>
-            <span class="bench-pill">Modelo Ridge: RMSE 167.43 (R² = 0.683)</span>
-          </div>
-        </article>
-
-        <!-- KPI Grid Compacto con Datos de Transmisión -->
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <span class="kpi-title">ORIGEN TELEMÉTRICO</span>
-            <div class="kpi-val-row">
-              <span class="kpi-value text-cyan" id="kpiActiveOrigin">ESP32</span>
-              <span class="kpi-subtag" id="kpiOriginTag">FISICO / DOCKER</span>
-            </div>
-            <span class="kpi-detail" id="kpiNodeSplit">1 físico real · 3 simulados</span>
-          </div>
-
-          <div class="kpi-card">
-            <div class="kpi-title-row">
-              <span class="kpi-title">CADENCIA DE INSERCIÓN</span>
-              <span class="kpi-live-dot"></span>
-            </div>
-            <div class="kpi-val-row">
-              <span class="kpi-value" id="kpiPacketRate">0</span>
-              <span class="kpi-subtag">pkt/s</span>
-            </div>
-            <span class="kpi-detail" id="kpiTotalPacketsCount">0 paquetes recibidos</span>
-          </div>
-
-          <div class="kpi-card">
-            <span class="kpi-title">SEGURIDAD PERIMETRAL</span>
-            <div class="kpi-val-row">
-              <span class="kpi-value text-mint">EMQX 5.8</span>
-              <span class="kpi-subtag">MySQL</span>
-            </div>
-            <span class="kpi-detail">Authn SHA-256 · ACL Mínimo Privilegio</span>
-          </div>
-        </div>
-
-        <!-- Barra de Control Rápido de Conexión -->
-        <div class="quick-connect-bar">
-          <div class="quick-connect-info">
-            <span class="qc-label">ENLACE MQTT WEBSOCKET</span>
-            <span class="qc-target" id="quickConnectTarget">ws://[host]:8084/mqtt</span>
-          </div>
-          <button class="btn-one-click" id="btnQuickConnect" type="button">
-            ⚡ 1-Clic Conectar
-          </button>
-        </div>
-
-        <!-- Mensaje de Diagnóstico si no conecta -->
-        <div class="conn-troubleshoot-hint" id="connTroubleshootHint" hidden>
-          <span class="ts-icon">ℹ️</span>
-          <div class="ts-text">
-            <strong>¿Problemas para conectar desde el celular?</strong>
-            <p>1. Asegúrate de que el celular y la PC estén en la misma Wi-Fi.<br>
-               2. En Windows, verifica que el perfil de red Wi-Fi esté en <em>Privada</em> (las redes <em>Públicas</em> bloquean el firewall).<br>
-               3. Pulsa <button class="link-btn" id="btnRetryWifiPreset" type="button">Usar IP Wi-Fi (192.168.18.10)</button> o <button class="link-btn" id="btnRetryLocalhost" type="button">Usar Localhost</button>.</p>
-          </div>
-        </div>
-
-        <!-- Encabezado de Reservorios -->
-        <div class="section-heading-row">
-          <div>
-            <h2 class="section-title">Canales de Adquisición</h2>
-            <span class="section-desc">Selecciona cualquier canal para examinar voltajes, historial y previsión</span>
-          </div>
-        </div>
-
-        <!-- Estado Vacío -->
-        <div class="empty-state-card" id="dashboardEmpty">
-          <div class="empty-icon-wrap">
-            <span class="empty-emoji">📡</span>
-          </div>
-          <h3>Esperando Paquetes de Telemetría</h3>
-          <p>Presiona el botón superior <strong>"⚡ 1-Clic Conectar"</strong> para iniciar el flujo de datos desde el broker EMQX.</p>
-        </div>
-
-        <!-- Grid de Tarjetas de Estaciones -->
-        <div class="nodes-grid" id="reservoirsGrid"></div>
-      </section>
-
-      <!-- PESTAÑA B: CATÁLOGO CIBERFÍSICO -->
-      <section class="tab-view" id="viewStations">
-        <div class="tab-heading">
-          <h2 class="tab-title">Inventario de Nodos y Sensores</h2>
-          <p class="tab-subtitle">Separación explícita entre adquisición física real y simulación de prueba en Docker</p>
-        </div>
-        <div class="nodes-grid" id="stationsFullGrid"></div>
-      </section>
-
-      <!-- PESTAÑA C: BITÁCORA M2M Y AUDITORÍA (ANALYTICS) -->
-      <section class="tab-view" id="viewAnalytics">
-        <div class="tab-heading">
-          <h2 class="tab-title">Consola Protocolar de Telemetría</h2>
-          <p class="tab-subtitle">Trazabilidad de paquetes MQTT en tiempo real, latencia de WebSockets y códigos CONNACK</p>
-        </div>
-        
-        <div class="terminal-shell">
-          <div class="terminal-topbar">
-            <div class="terminal-leds">
-              <span class="led red"></span>
-              <span class="led yellow"></span>
-              <span class="led green"></span>
-            </div>
-            <span class="terminal-title">EMQX 5.8 · TÓPICO: cistern/+/telemetry</span>
-            <button class="terminal-clear-btn" id="btnTerminalClear" type="button">Limpiar</button>
-          </div>
-          <div class="terminal-stream" id="terminalOutput"></div>
-        </div>
-      </section>
-
-      <!-- PESTAÑA D: CONFIGURACIÓN Y SEGURIDAD -->
-      <section class="tab-view" id="viewSettings">
-        <div class="tab-heading">
-          <h2 class="tab-title">Configuración de Conectividad & Red</h2>
-          <p class="tab-subtitle">Ajuste de parámetros WebSocket, identidades MQTT de mínimo privilegio y firewall</p>
-        </div>
-
-        <div class="settings-panel">
-          <div class="presets-row">
-            <span class="presets-label">Selección Rápida de Red:</span>
-            <button class="preset-tag" id="presetWifiBtn" type="button">📍 Wi-Fi Local (192.168.18.10)</button>
-            <button class="preset-tag" id="presetLocalhostBtn" type="button">💻 Localhost (127.0.0.1)</button>
-          </div>
-
-          <form class="settings-form" onsubmit="event.preventDefault();">
-            <div class="input-block full">
-              <label for="inputBroker">URL WebSocket del Broker EMQX</label>
-              <input id="inputBroker" type="url" value="ws://192.168.18.10:8084/mqtt" spellcheck="false" required>
-              <span class="input-helper">Puerto host 8084 expone el listener ws:default (8083) de EMQX</span>
-            </div>
-
-            <div class="input-block">
-              <label for="inputUser">Usuario MQTT (Authn MySQL)</label>
-              <input id="inputUser" type="text" value="mobile_monitor" spellcheck="false" required>
-            </div>
-
-            <div class="input-block">
-              <label for="inputPass">
-                <span>Contraseña (Hash SHA-256)</span>
-                <button class="toggle-pass-btn" id="btnTogglePass" type="button">👁️</button>
-              </label>
-              <input id="inputPass" type="password" value="" required>
-            </div>
-          </form>
-
-          <div class="settings-actions">
-            <button class="btn-primary" id="btnSettingsConnect" type="button">
-              ⚡ Establecer Enlace MQTT
-            </button>
-            <button class="btn-danger" id="btnSettingsDisconnect" type="button" disabled>
-              Desconectar
-            </button>
-          </div>
-
-          <div class="polp-card">
-            <span class="polp-title">POLÍTICA DE CONTROL DE ACCESO (LABORATORIO 08)</span>
-            <ul class="polp-list">
-              <li><strong>Cuenta no-superusuario:</strong> <code>mobile_monitor</code> con permisos exclusivos <code>SUBSCRIBE</code> sobre <code>cistern/+/telemetry</code>.</li>
-              <li><strong>Denegación por defecto:</strong> Política global <code>no_match: deny</code> activa en el broker EMQX 5.8. Prohibido publicar o suscribir fuera de la regla.</li>
-              <li><strong>Persistencia de credenciales:</strong> Tabla <code>mqtt_user</code> con salado criptográfico SHA-256 individual en MySQL 8.0.</li>
-            </ul>
-          </div>
-        </div>
-      </section>
-
-    </main>
-
-    <!-- 3. MODAL DE FICHA TÉCNICA (DRILL-DOWN INSTRUMENTAL) -->
-    <div class="modal-backdrop" id="stationModal" hidden>
-      <div class="modal-window">
-        <div class="modal-top">
-          <div class="modal-info-col">
-            <div class="modal-id-line">
-              <h3 id="modalStationId">🚰 NODO INSTRUMENTAL</h3>
-              <span class="badge-origin" id="modalOriginTag">ORIGEN</span>
-            </div>
-            <span class="modal-location-text" id="modalLocation">Ubicación</span>
-          </div>
-          <button class="modal-x-btn" id="btnModalClose" type="button" aria-label="Cerrar modal">✕</button>
-        </div>
-
-        <div class="modal-scroll-area">
-          <div class="modal-condition-box" id="modalConditionBox">
-            <strong id="modalConditionTitle">RÉGIMEN OBSERVADO</strong>
-            <span id="modalConditionDesc">Comportamiento de la señal instrumental TS-300B.</span>
-          </div>
-
-          <div class="metrics-quad-grid">
-            <div class="quad-box">
-              <span class="quad-label">SEÑAL ADC REGISTRADA</span>
-              <strong class="quad-number text-cyan" id="modalAdcVal">--</strong>
-              <span class="quad-footnote">Resolución 12 bits (ESP32)</span>
-            </div>
-
-            <div class="quad-box">
-              <span class="quad-label">TENSIÓN ACONDICIONADA</span>
-              <strong class="quad-number" id="modalVoltVal">--</strong>
-              <span class="quad-footnote">Divisor 10kΩ / 20kΩ (GPIO 34)</span>
-            </div>
-
-            <div class="quad-box">
-              <span class="quad-label">TEMPERATURA 1-WIRE</span>
-              <strong class="quad-number text-mint" id="modalTempVal">--</strong>
-              <span class="quad-footnote">Sonda Dallas DS18B20 (GPIO 4)</span>
-            </div>
-
-            <div class="quad-box">
-              <span class="quad-label">INTERVALO EFECTIVO</span>
-              <strong class="quad-number" id="modalIntervalVal">--</strong>
-              <span class="quad-footnote">Cadencia mediana de inserción</span>
-            </div>
-          </div>
-
-          <div class="history-block">
-            <span class="history-block-title">SERIES TEMPORALES RECIENTES (ÚLTIMAS LECTURAS)</span>
-            <div class="history-list" id="modalHistoryTable"></div>
-          </div>
-
-          <button class="modal-close-wide-btn" id="btnModalDismiss" type="button">
-            ✕ Cerrar Ficha Técnica
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 4. BOTTOM TAB BAR ERGONÓMICO -->
-    <nav class="bottom-tab-bar">
-      <button class="tab-item active" data-tab="viewDashboard" type="button">
-        <span class="tab-icon">📊</span>
-        <span class="tab-name">Dashboard</span>
-      </button>
-
-      <button class="tab-item" data-tab="viewStations" type="button">
-        <span class="tab-icon">🚰</span>
-        <span class="tab-name">Nodos</span>
-      </button>
-
-      <button class="tab-item" data-tab="viewAnalytics" type="button">
-        <span class="tab-icon">📈</span>
-        <span class="tab-name">Eventos</span>
-      </button>
-
-      <button class="tab-item" data-tab="viewSettings" type="button">
-        <span class="tab-icon">⚙️</span>
-        <span class="tab-name">Ajustes</span>
-      </button>
+    <nav class="app-nav" aria-label="Navegación principal">
+      <span class="nav-track" id="navTrack" aria-hidden="true"></span>
+      <button class="nav-button active" data-view="resumen" aria-current="page"><svg class="icon"><use href="#i-overview"/></svg><span>Resumen</span></button>
+      <button class="nav-button" data-view="nodos"><svg class="icon"><use href="#i-nodes"/></svg><span>Nodos</span><span class="nav-count" id="navNodeCount" hidden>0</span></button>
+      <button class="nav-button" data-view="registro"><svg class="icon"><use href="#i-log"/></svg><span>Registro</span></button>
+      <button class="nav-button" data-view="ajustes"><svg class="icon"><use href="#i-settings"/></svg><span>Ajustes</span></button>
     </nav>
+    <main id="main" tabindex="-1">
+      <section class="view" id="view-resumen" aria-labelledby="summaryTitle">
+        <div class="page-heading"><div><p class="eyebrow">Monitoreo en tiempo real</p><h1 id="summaryTitle">Resumen</h1><p class="page-description">Una mirada al estado de tus cisternas y tanques.</p></div><button class="button primary" id="summaryConnect" aria-label="Conectar al sistema"><svg class="icon"><use href="#i-signal"/></svg><span>Conectar al sistema</span></button></div>
+        <div class="connection-notice" id="connectionNotice"><span class="notice-symbol"><svg class="icon"><use href="#i-signal"/></svg></span><div><strong>Todo listo para empezar</strong><p>Conecta el panel para recibir las lecturas de tus sensores.</p></div><button class="text-button" data-go="ajustes">Configurar conexión <svg class="icon"><use href="#i-arrow"/></svg></button></div>
+        <div class="source-toolbar"><div><span class="eyebrow">Fuente del resumen</span><p id="sourceDescription">El ESP32 físico tendrá prioridad al conectarse.</p></div><div class="segmented" id="scopeControl" role="group" aria-label="Fuente de lecturas"><button data-scope="auto" aria-pressed="true">Automático</button><button data-scope="physical" aria-pressed="false">Solo ESP32</button><button data-scope="all" aria-pressed="false">Todos</button></div></div>
+        <div class="overview-grid">
+          <article class="signal-panel surface reveal">
+            <div class="section-line"><span class="eyebrow">Señal óptica</span><span class="live-label" id="signalSource">Esperando datos</span></div>
+            <div class="signal-value-line"><span class="signal-value" id="signalValue">—</span><div class="signal-unit">cuentas ADC<span>Resolución de 12 bits · 0–4095</span></div></div>
+            <div class="interpretation" id="signalInterpretation">El monitoreo comienza con la primera lectura.</div>
+            <div class="main-chart" id="mainChart"><svg viewBox="0 0 680 190" role="img" aria-label="Historial reciente de la señal óptica"><g class="chart-grid"><path d="M40 20H668M40 90H668M40 160H668"/></g><g class="chart-labels"><text x="0" y="24" data-axis="top">4095</text><text x="0" y="94" data-axis="middle">2048</text><text x="0" y="164" data-axis="bottom">0</text></g><path class="chart-area"/><path class="chart-line"/><circle class="chart-end" r="4" hidden/></svg><div class="chart-empty" id="chartEmpty">Aún no hay lecturas para mostrar</div></div>
+            <div class="chart-caption"><span id="chartSamples">Historial de esta sesión</span><span id="chartTime">Lecturas en hora de Lima</span></div>
+          </article>
+          <article class="sensor-panel surface reveal" style="--delay:60ms">
+            <div class="section-line"><span class="eyebrow">Variables del sensor</span><svg class="icon muted"><use href="#i-nodes"/></svg></div>
+            <div class="sensor-metric"><span>Tensión en GPIO 34</span><strong id="voltageValue">—<small> V</small></strong><span class="metric-note">Entrada analógica del ESP32</span></div>
+            <div class="sensor-metric"><span>Temperatura</span><strong id="temperatureValue">—<small> °C</small></strong><span class="metric-note">Sonda sumergible DS18B20</span></div>
+            <div class="sensor-metric last"><span>Tendencia suavizada</span><strong id="trendValue">—<small> ADC</small></strong><span class="metric-note">Promedio exponencial · α = 0.3</span></div>
+          </article>
+        </div>
+        <div class="session-strip reveal" style="--delay:100ms"><div><span class="strip-dot"></span><strong id="sessionNodes">0</strong><span>nodos con datos recientes</span></div><div><strong id="sessionPackets">0</strong><span>muestras recibidas</span></div><div><strong id="sessionDuration">—</strong><span>de conexión activa</span></div><span class="session-note">Solo lecturas de esta sesión</span></div>
+        <div class="support-grid">
+          <section class="recent-section reveal" style="--delay:130ms"><div class="section-heading"><div><p class="eyebrow">Dispositivos</p><h2>Tus nodos</h2></div><button class="text-button" data-go="nodos">Ver todos <svg class="icon"><use href="#i-arrow"/></svg></button></div><div id="recentNodes" class="recent-nodes"><div class="inline-empty">Los dispositivos aparecerán al recibir su primera lectura.</div></div></section>
+          <aside class="reading-guide surface reveal" style="--delay:170ms"><span class="guide-icon"><svg class="icon"><use href="#i-drop"/></svg></span><p class="eyebrow">Guía de lectura</p><h2>Apoyo al mantenimiento</h2><p>Los cambios de la señal óptica ayudan a identificar variaciones asociadas a partículas y sedimentos.</p><details><summary>Cómo interpretar la señal <span>+</span></summary><p>Compara la señal con la referencia de tu sensor. El estudio usa aproximadamente 2133 ADC como línea base y 1882 ADC para agua con sedimento. Son referencias experimentales, no umbrales universales.</p><p>La temperatura acompaña el seguimiento. La inspección del recipiente permite decidir si necesita limpieza.</p></details></aside>
+        </div>
+      </section>
+      <section class="view" id="view-nodos" aria-labelledby="nodesTitle" hidden>
+        <div class="page-heading"><div><p class="eyebrow">Dispositivos del sistema</p><h1 id="nodesTitle">Nodos</h1><p class="page-description">Inspecciona la señal, la temperatura y la continuidad de cada dispositivo.</p></div><span class="subtle-badge" id="nodeCountLabel">0 dispositivos</span></div>
+        <div class="empty-state surface" id="nodesEmpty"><span class="empty-icon"><svg class="icon"><use href="#i-nodes"/></svg></span><h2>Esperando tus dispositivos</h2><p>Conecta el panel al sistema. Los nodos aparecerán en cuanto publiquen su primera lectura.</p><button class="button secondary" data-go="ajustes">Ir a la conexión <svg class="icon"><use href="#i-arrow"/></svg></button></div>
+        <div class="nodes-grid" id="nodesGrid"></div>
+      </section>
+      <section class="view" id="view-registro" aria-labelledby="logTitle" hidden>
+        <div class="page-heading"><div><p class="eyebrow">Actividad de esta sesión</p><h1 id="logTitle">Registro</h1><p class="page-description">Conexiones, suscripciones y cambios en la continuidad de las lecturas.</p></div><button class="button secondary" id="clearLogs">Limpiar registro</button></div>
+        <div class="log-panel surface"><div class="log-header"><span>Hora · Lima</span><span>Evento</span><span id="logCount">0 eventos</span></div><div id="eventLog" role="log" aria-label="Eventos de conexión"></div><p class="inline-empty" id="logsEmpty">Los eventos de conexión aparecerán aquí.</p></div>
+      </section>
+      <section class="view" id="view-ajustes" aria-labelledby="settingsTitle" hidden>
+        <div class="page-heading"><div><p class="eyebrow">Configuración del panel</p><h1 id="settingsTitle">Ajustes</h1><p class="page-description">Personaliza la apariencia y conecta el panel a tu sistema.</p></div></div>
+        <div class="settings-grid"><div class="settings-main"><section class="surface settings-section"><p class="eyebrow">Conexión MQTT por WebSocket</p><h2>Conectar al sistema</h2><p class="section-description">Usa el mismo broker y la misma cuenta de lectura de tu APK.</p>
+          <form id="connectionForm"><label for="brokerInput">Dirección del broker EMQX</label><input id="brokerInput" type="url" required spellcheck="false" autocomplete="off" placeholder="ws://IP-DEL-PC:8084/mqtt"><p class="field-help">WebSocket en el puerto 8084, con la ruta /mqtt.</p>
+            <label for="usernameInput">Usuario</label><input id="usernameInput" type="text" required spellcheck="false" autocomplete="username" value="mobile_monitor">
+            <div class="label-line"><label for="passwordInput">Contraseña</label><button class="text-button" id="togglePassword" type="button" aria-pressed="false">Mostrar</button></div><input id="passwordInput" type="password" required autocomplete="current-password" placeholder="Introduce tu contraseña MQTT"><p class="field-help">La contraseña se mantiene solo durante esta sesión.</p>
+            <p class="form-feedback" id="formFeedback" role="status" hidden></p><div class="form-actions"><button class="button primary" id="connectButton" type="submit"><svg class="icon"><use href="#i-signal"/></svg><span>Conectar al broker</span></button><button class="button secondary" id="disconnectButton" type="button" disabled>Desconectar</button></div>
+          </form></section></div>
+          <div class="settings-aside"><section class="surface settings-section"><p class="eyebrow">Apariencia</p><h2>Tema del panel</h2><p class="section-description">Elige el tema que mejor se adapte a tu pantalla.</p><div class="theme-picker" role="group" aria-label="Tema de apariencia"><button data-theme-choice="light" aria-pressed="true"><svg class="icon"><use href="#i-sun"/></svg>Claro</button><button data-theme-choice="dark" aria-pressed="false"><svg class="icon"><use href="#i-moon"/></svg>Oscuro</button><button data-theme-choice="system" aria-pressed="false"><svg class="icon"><use href="#i-monitor"/></svg>Sistema</button></div></section>
+          <section class="settings-context"><span class="eyebrow">Acceso de solo lectura</span><h3>Una cuenta de lectura</h3><p>El panel y la APK reciben las lecturas de <code>cistern/+/telemetry</code>. Desde aquí no se envían órdenes a los sensores.</p><p>Cerrar el panel no detiene el backend. El histórico de la base de datos se consulta por separado.</p><p class="transport-note">Conexión local mediante ws://. Para una red pública, configura wss:// con un certificado confiable.</p></section></div>
+        </div>
+      </section>
+    </main>
+    <footer class="app-footer"><span>TurbiSense <span class="footer-divider">/</span> Monitoreo para mantenimiento preventivo</span><span class="footer-note">Señal óptica relativa · Temperatura</span></footer>
   </div>
+  <dialog class="node-dialog" id="nodeDialog" aria-labelledby="detailName">
+    <div class="sheet-handle" aria-hidden="true"></div><div class="dialog-heading"><div><p class="eyebrow" id="detailType">Dispositivo</p><h2 id="detailName"></h2><p id="detailLocation"></p></div><button class="icon-button" id="closeDialog" aria-label="Cerrar detalle del nodo" autofocus><svg class="icon"><use href="#i-close"/></svg></button></div>
+    <div class="detail-metrics"><div><span class="eyebrow">Señal ADC</span><strong id="detailAdc">—</strong><span id="detailAdcOrigin"></span></div><div><span class="eyebrow">Tendencia</span><strong id="detailTrend">—</strong><span>Suavizado exponencial</span></div><div><span class="eyebrow">Tensión</span><strong id="detailVoltage">—</strong><span>Voltios en GPIO 34</span></div><div><span class="eyebrow">Temperatura</span><strong id="detailTemp">—</strong><span>Grados Celsius</span></div></div>
+    <div class="detail-status"><div><span>Estado del hardware</span><strong id="detailHealth"></strong></div><div><span>Última lectura</span><strong id="detailLastSeen"></strong></div><div><span>Continuidad</span><strong id="detailContinuity"></strong></div></div>
+    <div class="detail-chart-heading"><span class="eyebrow">Historial reciente · ADC</span><span class="small" id="detailHistoryCount"></span></div><div class="spark-bars detail-bars" id="detailBars" aria-label="Historial del nodo"></div><div class="detail-readings" id="detailReadings"></div><button class="button secondary full-width" id="backFromDialog">Volver a los nodos</button>
+  </dialog>
+  <template id="nodeTemplate"><button class="node-card surface" type="button"><div class="node-card-header"><span class="node-symbol"><svg class="icon"><use href="#i-nodes"/></svg></span><span class="node-badge"></span><svg class="icon node-arrow"><use href="#i-arrow"/></svg></div><h2 class="node-title"></h2><p class="node-id"></p><div class="node-reading-row"><div><strong class="node-adc">—</strong><span class="small">cuentas ADC</span></div><div class="node-secondary"><span class="node-voltage"></span><span class="node-temp"></span></div></div><div class="spark-bars node-bars" aria-hidden="true"></div><div class="node-card-footer"><span class="node-freshness"></span><span class="node-count"></span></div><p class="node-description"></p></button></template>
+  <div class="sr-only" id="connectionAnnouncement" role="status" aria-live="polite"></div>
 </body>
 </html>

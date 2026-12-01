@@ -1,625 +1,480 @@
-/**
- * TURBISENSE IoT · Plataforma Ciberfísica Instrumental
- * Monitoreo de señal óptica asociada a turbidez en agua almacenada
- * y previsión exploratoria con modelo Ridge (h = 5 registros)
- */
-
+/* TurbiSense Web · Datos MQTT reales y lenguaje visual compartido con la APK. */
 (() => {
-  // Constantes del Protocolo y Credenciales Seguras
-  const MQTT_DEFAULTS = {
-    TOPIC: 'cistern/+/telemetry',
-    PORT: '8084',
-    USER: 'mobile_monitor',
-    PASS: '',
-    WIFI_HOST: '192.168.18.10',
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const TOPIC = 'cistern/+/telemetry';
+  const nodes = new Map();
+  const cards = new Map();
+  const recentRows = new Map();
+  const series = {auto: [], physical: [], all: []};
+  const animations = new WeakMap();
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+  const clock = new Intl.DateTimeFormat('es-PE', {timeZone:'America/Lima',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+  let client = null, status = 'idle', scope = 'auto', selectedId = null;
+  let packetCount = 0, connectedSince = null, frame = 0;
+  let currentView = 'resumen', themeMode = 'light', lastErrorAt = 0;
+
+  function element(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#i-' + name);
+    svg.append(use);
+    return svg;
+  }
+  function text(el, value) {
+    if (el.textContent !== String(value)) el.textContent = value;
+  }
+  function storage(key, value) {
+    try {
+      if (value === undefined) return localStorage.getItem('turbisense.' + key);
+      localStorage.setItem('turbisense.' + key, value);
+    } catch (_) { /* El monitoreo también funciona sin almacenamiento local. */ }
+    return null;
+  }
+  const finite = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const average = values => {
+    const valid = values.filter(v => v !== null && Number.isFinite(v));
+    return valid.length ? valid.reduce((a,b) => a+b, 0) / valid.length : null;
   };
-
-  // Referencias a los Benchmarks del Manuscrito Científico
-  const BENCHMARKS = {
-    S1_CLEAN_MEAN_ADC: 2133.30,   // Sesión 1: Agua limpia (señal estable)
-    S2_SEDIMENT_MEAN_ADC: 1882.16, // Sesión 2: Sedimento agregado (dispersión óptica)
-    S3_TEST_MEAN_ADC: 1897.54,     // Sesión 3: Repetición experimental (test set)
-    RIDGE_RMSE: 167.43,            // Error RMSE modelo Ridge (h=5)
-    RIDGE_R2: 0.683,               // R² modelo Ridge vs 0.611 Persistencia
-  };
-
-  // Estado Reactivo
-  let client = null;
-  const nodesMap = new Map();
-  let totalPackets = 0;
-  let packetsWindow = 0;
-  let isPassVisible = false;
-  let activeNodeId = null;
-
-  // Selectores DOM
-  const $ = (id) => document.getElementById(id);
-  const connStatusBtn = $('connStatusBtn');
-  const statusPillText = $('statusPillText');
-  const latencyTag = $('latencyTag');
-  const heroAdcValue = $('heroAdcValue');
-  const heroAdcStatus = $('heroAdcStatus');
-  const heroVoltageVal = $('heroVoltageVal');
-  const heroTempVal = $('heroTempVal');
-  const heroRidgeVal = $('heroRidgeVal');
-  const adcTrackIndicator = $('adcTrackIndicator');
-  const experimentalBadge = $('experimentalBadge');
-  const experimentalBadgeLabel = $('experimentalBadgeLabel');
-  
-  const kpiActiveOrigin = $('kpiActiveOrigin');
-  const kpiOriginTag = $('kpiOriginTag');
-  const kpiNodeSplit = $('kpiNodeSplit');
-  const kpiPacketRate = $('kpiPacketRate');
-  const kpiTotalPacketsCount = $('kpiTotalPacketsCount');
-  
-  const quickConnectTarget = $('quickConnectTarget');
-  const btnQuickConnect = $('btnQuickConnect');
-  const connTroubleshootHint = $('connTroubleshootHint');
-  const dashboardEmpty = $('dashboardEmpty');
-  const reservoirsGrid = $('reservoirsGrid');
-  const stationsFullGrid = $('stationsFullGrid');
-  const terminalOutput = $('terminalOutput');
-  const stationModal = $('stationModal');
-
-  const inputBroker = $('inputBroker');
-  const inputUser = $('inputUser');
-  const inputPass = $('inputPass');
-  const btnSettingsConnect = $('btnSettingsConnect');
-  const btnSettingsDisconnect = $('btnSettingsDisconnect');
-
-  // Formato Horario Peruano (PET - UTC-5)
-  const formatLimaTime = (d) => {
-    return new Intl.DateTimeFormat('es-PE', {
-      timeZone: 'America/Lima',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false
-    }).format(d);
-  };
-
-  // Logger en Consola M2M
-  function logM2M(text, type = 'info') {
-    const time = formatLimaTime(new Date());
-    const row = document.createElement('div');
-    row.className = `term-row ${type}`;
-    row.innerHTML = `<span class="term-time">[${time}]</span> ${escapeHtml(text)}`;
-    terminalOutput.appendChild(row);
-    terminalOutput.scrollTop = terminalOutput.scrollHeight;
+  const format = (value, decimals = 0) => value === null ? '—' : value.toFixed(decimals);
+  const age = node => Math.max(0, (Date.now() - node.lastSeen) / 1000);
+  const freshness = node => age(node) < 12 ? 'Al día · hace ' + Math.floor(age(node)) + ' s' :
+    age(node) < 30 ? 'Última lectura hace ' + Math.floor(age(node)) + ' s' : 'Sin lecturas recientes';
+  const duration = seconds => seconds < 60 ? Math.floor(seconds) + ' s' :
+    Math.floor(seconds / 60) + ' min ' + String(Math.floor(seconds % 60)).padStart(2, '0') + ' s';
+  function signalDescription(adc) {
+    if (adc === null) return 'El monitoreo comienza con la primera lectura.';
+    if (adc >= 2050) return 'Cercana a la línea base S1 · baja atenuación óptica';
+    if (adc >= 1700) return 'Cercana al régimen S2 · señal asociada a sedimento';
+    return 'Fuera del rango experimental · revisar señal y sensor';
+  }
+  function healthDescription(health) {
+    if (health === 'OK') return 'Operativo';
+    if (health.includes('STANDBY')) return 'En espera por orden del backend';
+    if (health.includes('SHORT')) return 'Revisar sensor · posible cortocircuito';
+    if (health.includes('DISCONNECT')) return 'Sonda desconectada';
+    if (health.includes('TEMP')) return 'Revisar sonda de temperatura';
+    return health === 'UNKNOWN' ? 'Estado no informado' : health;
+  }
+  function selectedNodes(key = scope) {
+    const live = [...nodes.values()].filter(n => age(n) < 30);
+    const physical = live.filter(n => n.physical);
+    return key === 'physical' || (key === 'auto' && physical.length) ? physical : live;
   }
 
-  function escapeHtml(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  }
-
-  // Detección Dinámica de Broker URL Óptima
-  function getBestBrokerUrl() {
-    const host = window.location.hostname;
-    if (host && host !== '' && host !== '0.0.0.0') {
-      return `ws://${host}:${MQTT_DEFAULTS.PORT}/mqtt`;
-    }
-    return `ws://${MQTT_DEFAULTS.WIFI_HOST}:${MQTT_DEFAULTS.PORT}/mqtt`;
-  }
-
-  // Actualizar UI del enlace rápido
-  function syncBrokerTargetUI() {
-    const target = getBestBrokerUrl();
-    quickConnectTarget.textContent = target;
-    inputBroker.value = target;
-    inputUser.value = MQTT_DEFAULTS.USER;
-    inputPass.value = MQTT_DEFAULTS.PASS;
-  }
-
-  // Navegación por Pestañas
-  function setupNavigation() {
-    document.querySelectorAll('.tab-item').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-item').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.tab-view').forEach(v => v.classList.remove('active'));
-
-        btn.classList.add('active');
-        const viewId = btn.dataset.tab;
-        const targetView = $(viewId);
-        if (targetView) targetView.classList.add('active');
-      });
-    });
-  }
-
-  // Actualización Visual del Estado de Conexión
-  function updateConnectionUI(state, text, latency = null) {
-    connStatusBtn.dataset.state = state;
-    statusPillText.textContent = text;
-    if (latency !== null) latencyTag.textContent = `${latency} ms`;
-
-    if (state === 'online') {
-      btnQuickConnect.textContent = '✓ Conectado';
-      btnQuickConnect.style.background = 'linear-gradient(135deg, #00f2a9, #0284c7)';
-      btnSettingsConnect.textContent = 'Enlace Activo';
-      btnSettingsConnect.disabled = true;
-      btnSettingsDisconnect.disabled = false;
-      connTroubleshootHint.hidden = true;
-      heroAdcStatus.textContent = 'Telemetría de dispersión óptica recibida en tiempo real';
-    } else if (state === 'connecting') {
-      btnQuickConnect.textContent = 'Conectando…';
-      btnQuickConnect.style.background = 'linear-gradient(135deg, #ffb703, #d97706)';
-      btnSettingsConnect.textContent = 'Conectando…';
-      btnSettingsConnect.disabled = true;
-      btnSettingsDisconnect.disabled = false;
-    } else {
-      btnQuickConnect.textContent = '⚡ 1-Clic Conectar';
-      btnQuickConnect.style.background = 'linear-gradient(135deg, #00e5ff, #00b4d8)';
-      btnSettingsConnect.textContent = '⚡ Establecer Enlace MQTT';
-      btnSettingsConnect.disabled = false;
-      btnSettingsDisconnect.disabled = true;
-      if (state !== 'online') latencyTag.textContent = '-- ms';
-      if (state === 'error') {
-        connTroubleshootHint.hidden = false;
-      }
-    }
-  }
-
-  // Conexión MQTT Robusta
-  function connectMqtt(forcedUrl = null) {
-    if (!window.mqtt) {
-      logM2M('Error: Cliente mqtt.js no disponible en navegador', 'error');
-      updateConnectionUI('error', 'CLIENTE ERROR');
+  // Movimiento breve de los valores; no altera ni inventa el dato recibido.
+  function number(el, value, decimals = 0, unit = '') {
+    const next = value === null ? 'empty' : value.toFixed(decimals);
+    if (el.dataset.target === next) return;
+    const previous = Number(el.dataset.target);
+    el.dataset.target = next;
+    const pending = animations.get(el);
+    if (pending) cancelAnimationFrame(pending);
+    if (!el.firstChild || el.firstChild.nodeType !== Node.TEXT_NODE) el.prepend(document.createTextNode(''));
+    if (unit && !el.querySelector('small')) el.append(element('small', '', ' ' + unit));
+    const output = el.firstChild;
+    if (value === null) { output.nodeValue = '—'; return; }
+    if (reducedMotion.matches || !Number.isFinite(previous) || !el.getClientRects().length) {
+      output.nodeValue = next;
       return;
     }
-
-    const url = forcedUrl || inputBroker.value.trim() || getBestBrokerUrl();
-    const user = inputUser.value.trim() || MQTT_DEFAULTS.USER;
-    const pass = inputPass.value.trim() || MQTT_DEFAULTS.PASS;
-
-    if (client) {
-      try { client.end(true); } catch (_) {}
-      client = null;
+    const start = performance.now();
+    function step(now) {
+      const progress = Math.min(1, (now - start) / 340);
+      output.nodeValue = (previous + (value - previous) * (1 - Math.pow(1 - progress, 3))).toFixed(decimals);
+      if (progress < 1) animations.set(el, requestAnimationFrame(step));
     }
-
-    updateConnectionUI('connecting', 'CONECTANDO…');
-    logM2M(`Iniciando conexión a: ${url} (Usuario: ${user})...`, 'info');
-
-    const clientId = `turbisense_${Math.random().toString(16).slice(2, 8)}`;
-    const startPing = Date.now();
-
-    try {
-      client = window.mqtt.connect(url, {
-        username: user,
-        password: pass,
-        clientId: clientId,
-        protocolVersion: 4, // MQTT 3.1.1 estándar
-        clean: true,
-        connectTimeout: 7000,
-        reconnectPeriod: 3000,
-        keepalive: 30,
-        resubscribe: true,
-      });
-
-      client.on('connect', () => {
-        const ping = Date.now() - startPing;
-        updateConnectionUI('online', 'ONLINE', ping);
-        logM2M(`Enlace establecido con EMQX 5.8 (Latencia: ${ping}ms)`, 'success');
-
-        // Suscripción con QoS 0 para máxima fluidez y evitar overflow de buffer
-        client.subscribe(MQTT_DEFAULTS.TOPIC, { qos: 0 }, (err) => {
-          if (err) {
-            logM2M(`Rechazo de suscripción en ${MQTT_DEFAULTS.TOPIC}`, 'error');
-          } else {
-            logM2M(`Suscripción activa en: ${MQTT_DEFAULTS.TOPIC} (QoS 0)`, 'success');
-          }
-        });
-      });
-
-      client.on('message', handleIncomingTelemetry);
-
-      client.on('error', (err) => {
-        logM2M(`Error en enlace MQTT: ${err?.message || 'Fallo de socket'}`, 'error');
-        updateConnectionUI('error', 'ERROR RED');
-      });
-
-      client.on('close', () => {
-        if (client) updateConnectionUI('idle', 'DESCONECTADO');
-      });
-
-      client.on('reconnect', () => {
-        updateConnectionUI('connecting', 'RECONECTANDO…');
-        logM2M('Reintentando enlace con el broker MQTT...', 'warn');
-      });
-
-    } catch (e) {
-      logM2M(`Excepción de red: ${e.message}`, 'error');
-      updateConnectionUI('error', 'FALLO URL');
-    }
+    animations.set(el, requestAnimationFrame(step));
   }
 
-  function disconnectMqtt() {
-    if (client) {
-      try { client.end(true); } catch (_) {}
-      client = null;
-    }
-    updateConnectionUI('idle', 'DESCONECTADO');
-    logM2M('Sesión cerrada por el operador', 'info');
+  function setTheme(mode) {
+    themeMode = ['light','dark','system'].includes(mode) ? mode : 'light';
+    const dark = themeMode === 'dark' || (themeMode === 'system' && systemTheme.matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.querySelector('meta[name="theme-color"]').content = dark ? '#171B1C' : '#F4F2EC';
+    document.querySelectorAll('[data-theme-choice]').forEach(button =>
+      button.setAttribute('aria-pressed', String(button.dataset.themeChoice === themeMode)));
+    storage('theme', themeMode);
   }
-
-  // Procesador Científico de Telemetría Real
-  function handleIncomingTelemetry(topic, payload) {
+  function positionNavigation() {
+    const active = document.querySelector('.nav-button.active');
+    $('navTrack').style.width = active.offsetWidth + 'px';
+    $('navTrack').style.transform = 'translateX(' + active.offsetLeft + 'px)';
+  }
+  function navigate(view, scroll = true) {
+    if (!['resumen','nodos','registro','ajustes'].includes(view)) view = 'resumen';
+    currentView = view;
+    document.querySelectorAll('.view').forEach(section => section.hidden = section.id !== 'view-' + view);
+    document.querySelectorAll('.nav-button').forEach(button => {
+      const active = button.dataset.view === view;
+      button.classList.toggle('active', active);
+      if (active) button.setAttribute('aria-current','page');
+      else button.removeAttribute('aria-current');
+    });
+    history.replaceState(null, '', '#' + view);
+    positionNavigation();
+    if (scroll) window.scrollTo({top:0, behavior:'instant'});
+    scheduleRender();
+  }
+  function log(message, level = 'info') {
+    const row = element('div','log-row');
+    row.dataset.level = level;
+    row.append(element('time','log-time',clock.format(Date.now())), element('span','log-message',message));
+    $('eventLog').prepend(row);
+    while ($('eventLog').children.length > 120) $('eventLog').lastElementChild.remove();
+    $('logsEmpty').hidden = true;
+    text($('logCount'), $('eventLog').children.length + ' eventos');
+  }
+  function feedback(message, tone = 'error') {
+    $('formFeedback').hidden = !message;
+    text($('formFeedback'), message);
+    $('formFeedback').dataset.tone = tone;
+  }
+  function setStatus(next, label) {
+    status = next;
+    const busy = next === 'connecting';
+    $('connectionStatus').dataset.state = next;
+    text($('connectionLabel'), label);
+    text($('connectionAnnouncement'), label);
+    $('disconnectButton').disabled = !client;
+    $('connectButton').disabled = busy;
+    text($('connectButton').querySelector('span'), busy ? 'Conectando…' : next === 'online' ? 'Volver a conectar' : 'Conectar al broker');
+    $('summaryConnect').hidden = next === 'online';
+    $('connectionNotice').hidden = next === 'online';
+    if (next !== 'online' && nodes.size) {
+      text($('connectionNotice').querySelector('strong'), 'El enlace está pausado');
+      text($('connectionNotice').querySelector('p'), 'Las lecturas anteriores no se actualizan hasta reconectar.');
+    }
+    scheduleRender();
+  }
+  function resetSession() {
+    if ($('nodeDialog').open) $('nodeDialog').close();
+    selectedId = null;
+    nodes.clear(); cards.clear(); recentRows.clear();
+    $('nodesGrid').replaceChildren();
+    $('recentNodes').replaceChildren(element('div','inline-empty','Los dispositivos aparecerán al recibir su primera lectura.'));
+    Object.values(series).forEach(history => history.length = 0);
+    packetCount = 0;
+  }
+  function disconnect(announce = true) {
+    const previous = client;
+    client = null;
+    if (previous) { previous.removeAllListeners(); previous.end(true); }
+    connectedSince = null;
+    setStatus('idle','Sin conexión');
+    if (announce) { feedback(''); log('Conexión cerrada por el operador.'); }
+  }
+  function connect() {
+    if (!$('connectionForm').reportValidity()) return;
+    let url;
     try {
-      const data = JSON.parse(payload.toString());
-      const now = new Date();
-      totalPackets++;
-      packetsWindow++;
-
-      const devId = String(data.device_id || topic.split('/')[1] || 'ESP32_NODO');
-      const metrics = data.metrics || {};
-
-      // 1. Tensión de pin en GPIO 34 (Divisor resistivo 10k / 20k)
-      let voltage = metrics.pin_voltage_v ?? metrics.sensor_voltage;
-      if (typeof voltage === 'number') voltage = Number(voltage.toFixed(3));
-
-      // 2. Cuentas ADC (0 a 4095)
-      // Si el firmware físico envía adc_raw, se utiliza directamente.
-      // Si es un nodo virtual que emite tensión, se deduce la cuenta ADC correspondiente:
-      // V_pin = ADC * 3.3 / 4095 => ADC = V_pin * 4095 / 3.3
-      let adcRaw = metrics.adc_raw;
-      if (adcRaw === null || adcRaw === undefined) {
-        if (typeof voltage === 'number' && voltage > 0) {
-          adcRaw = Math.round((voltage / 3.3) * 4095);
-        } else {
-          adcRaw = 2100;
+      url = new URL($('brokerInput').value.trim());
+      if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password) throw new Error();
+      if (url.pathname === '/') url.pathname = '/mqtt';
+    } catch (_) {
+      feedback('Usa una dirección ws:// o wss://. Introduce el usuario y la contraseña en sus campos.');
+      log('Dirección de conexión no válida.','error');
+      return;
+    }
+    if (!window.mqtt) { feedback('No se pudo cargar el cliente MQTT. Recarga el panel.'); return; }
+    const username = $('usernameInput').value.trim();
+    const password = $('passwordInput').value;
+    disconnect(false);
+    resetSession();
+    feedback('');
+    $('brokerInput').value = url.href;
+    storage('broker', url.href);
+    storage('username', username);
+    const connection = window.mqtt.connect(url.href, {
+      username, password, clientId:'turbisense_web_' + Array.from(crypto.getRandomValues(new Uint8Array(8)), byte=>byte.toString(16).padStart(2,'0')).join(''),
+      protocolVersion:4, clean:true, connectTimeout:8000, reconnectPeriod:3000, keepalive:30,
+    });
+    client = connection;
+    setStatus('connecting','Conectando');
+    log('Abriendo WebSocket ' + url.href);
+    connection.on('connect', () => {
+      if (client !== connection) return;
+      connection.subscribe(TOPIC,{qos:0},(error, granted) => {
+        if (client !== connection) return;
+        if (error || !granted?.length || granted.some(item => item.qos >= 128)) {
+          disconnect(false);
+          setStatus('error','Permiso denegado');
+          feedback('La cuenta no tiene permiso para recibir la telemetría.');
+          log('El broker rechazó la suscripción a telemetría.','error');
+          return;
         }
-      }
-      adcRaw = Math.max(0, Math.min(4095, adcRaw));
-
-      // 3. Temperatura DS18B20 en GPIO 4
-      let temp = metrics.temperature_c;
-      if (typeof temp === 'number') temp = Number(temp.toFixed(2));
-
-      // 4. Previsión exploratoria con modelo Ridge (h = 5 registros hacia adelante)
-      // Replicando la regresión regularizada L2 del manuscrito
-      const ridgePred = Math.round(0.915 * adcRaw + 0.085 * BENCHMARKS.S1_CLEAN_MEAN_ADC);
-
-      // 5. Caracterización del Régimen Observado
-      let regimen = 's1';
-      let regimenLabel = 'RÉGIMEN S1: SEÑAL ESTABLE';
-      let conditionText = 'Dispersión lumínica basal (~2133 cuentas)';
-
-      if (adcRaw < 1000 || String(data.hardware_health || '').includes('STANDBY')) {
-        regimen = 'incidente';
-        regimenLabel = 'ANOMALÍA / INCIDENTE';
-        conditionText = 'Lectura extrema o inyección de falla de sensor';
-      } else if (adcRaw < 2000) {
-        regimen = 's2';
-        regimenLabel = 'RÉGIMEN S2: SEDIMENTO';
-        conditionText = 'Atenuación óptica por partículas suspendidas';
-      }
-
-      const isPhysical = String(data.origin || devId).toUpperCase().includes('FISICO') ||
-                         String(devId).toUpperCase().includes('UNT');
-
-      let node = nodesMap.get(devId);
-      if (!node) {
-        node = {
-          id: devId,
-          location: data.location || 'Depósito Experimental',
-          isPhysical,
-          history: [],
-          firstSeen: now
-        };
-      }
-
-      node.voltage = voltage;
-      node.adcRaw = adcRaw;
-      node.ridgePred = ridgePred;
-      node.temp = temp;
-      node.hardwareHealth = data.hardware_health || 'OK';
-      node.regimen = regimen;
-      node.regimenLabel = regimenLabel;
-      node.conditionText = conditionText;
-      node.samplingInterval = data.sampling_rate || (adcRaw < 2000 ? 1 : 4);
-      node.lastSeen = now;
-
-      node.history.push({
-        timestamp: now,
-        adc: adcRaw,
-        volt: voltage,
-        temp: temp,
-        pred: ridgePred
-      });
-      if (node.history.length > 20) node.history.shift();
-
-      nodesMap.set(devId, node);
-
-      // Actualizar Contadores
-      kpiTotalPacketsCount.textContent = `${totalPackets.toLocaleString()} paquetes recibidos`;
-      refreshHeroMetrics();
-      renderNodeCards();
-
-      // Si el modal está abierto para este nodo, actualizar en vivo
-      if (activeNodeId === devId) {
-        populateModalData(node);
-      }
-
-    } catch (e) {
-      logM2M(`Error al interpretar trama JSON: ${e.message}`, 'warn');
-    }
-  }
-
-  // Refrescar Métricas en Tarjeta Principal (Hero)
-  function refreshHeroMetrics() {
-    const list = Array.from(nodesMap.values());
-    const count = list.length;
-
-    if (count === 0) {
-      dashboardEmpty.hidden = false;
-      return;
-    }
-    dashboardEmpty.hidden = true;
-
-    // Calcular promedios
-    let sumAdc = 0, sumVolt = 0, sumTemp = 0, sumRidge = 0, physicalCount = 0;
-    list.forEach(n => {
-      sumAdc += n.adcRaw;
-      sumVolt += (n.voltage || 1.86);
-      sumTemp += (n.temp || 27.1);
-      sumRidge += n.ridgePred;
-      if (n.isPhysical) physicalCount++;
-    });
-
-    const avgAdc = Math.round(sumAdc / count);
-    const avgVolt = (sumVolt / count).toFixed(3);
-    const avgTemp = (sumTemp / count).toFixed(1);
-    const avgRidge = Math.round(sumRidge / count);
-
-    heroAdcValue.textContent = avgAdc;
-    heroVoltageVal.innerHTML = `${avgVolt} <span class="u">V</span>`;
-    heroTempVal.innerHTML = `${avgTemp} <span class="u">°C</span>`;
-    heroRidgeVal.innerHTML = `${avgRidge} <span class="u">cuentas</span>`;
-
-    // Posición del indicador en la escala ADC (0 - 4095)
-    const markerPercent = Math.min(100, Math.max(0, (avgAdc / 4095) * 100));
-    adcTrackIndicator.style.left = `${markerPercent}%`;
-
-    // Estado según proximidad a S1 o S2
-    if (avgAdc >= 2050) {
-      heroAdcValue.className = 'adc-score-num text-mint';
-      heroAdcStatus.textContent = 'Señal óptica estable (Cercana a línea base S1 ~2133 cuentas)';
-      experimentalBadgeLabel.textContent = 'CONDICIÓN BASAL S1';
-    } else if (avgAdc >= 1700) {
-      heroAdcValue.className = 'adc-score-num text-amber';
-      heroAdcStatus.textContent = 'Atenuación óptica detectada (Consistente con sedimento S2 ~1882 cuentas)';
-      experimentalBadgeLabel.textContent = 'DISPERSIÓN S2 / S3';
-    } else {
-      heroAdcValue.className = 'adc-score-num text-rose';
-      heroAdcStatus.textContent = 'Caída severa de señal instrumental o anomalía eléctrica (< 1700 cuentas)';
-      experimentalBadgeLabel.textContent = 'PERTURBACIÓN FUERTE';
-    }
-
-    kpiActiveOrigin.textContent = physicalCount > 0 ? 'ESP32 REAL' : 'VIRTUAL';
-    kpiNodeSplit.textContent = `${physicalCount} físico real · ${count - physicalCount} virtualizados`;
-  }
-
-  // Renderizar Tarjetas de Nodos
-  function renderNodeCards() {
-    const list = Array.from(nodesMap.values());
-    if (list.length === 0) return;
-
-    const cardsHtml = list.map(n => {
-      const isS1 = n.regimen === 's1';
-      const isS2 = n.regimen === 's2';
-      const cardClass = isS1 ? 'regimen-s1' : (isS2 ? 'regimen-s2' : 'regimen-incidente');
-      const chipClass = isS1 ? 's1' : (isS2 ? 's2' : 'incidente');
-
-      const voltText = n.voltage !== null && n.voltage !== undefined ? n.voltage.toFixed(3) : '—';
-      const tempText = n.temp !== null && n.temp !== undefined ? n.temp.toFixed(1) : '—';
-      const adcPercent = Math.min(100, Math.max(5, (n.adcRaw / 4095) * 100));
-
-      return `
-        <article class="node-card ${cardClass}" data-id="${n.id}">
-          <div class="node-topline">
-            <div class="node-identity">
-              <div class="node-name-line">
-                <span class="node-name">🚰 ${n.id}</span>
-                <span class="node-badge-tag ${n.isPhysical ? 'physical' : ''}">
-                  ${n.isPhysical ? 'FÍSICO REAL' : 'VIRTUAL DOCKER'}
-                </span>
-              </div>
-              <span class="node-location">${n.location}</span>
-            </div>
-            <span class="regimen-chip ${chipClass}">${n.regimenLabel}</span>
-          </div>
-
-          <div class="node-metrics-pair">
-            <div class="node-metric-cell">
-              <span class="nm-label">SEÑAL ADC TS-300B</span>
-              <div class="nm-number ${isS1 ? 'text-mint' : (isS2 ? 'text-amber' : 'text-rose')}">
-                ${n.adcRaw} <span class="nm-unit">cuentas</span>
-              </div>
-              <div class="nm-mini-bar">
-                <div class="nm-bar-fill" style="width: ${adcPercent}%; background: ${isS1 ? 'var(--mint-core)' : (isS2 ? 'var(--amber-core)' : 'var(--rose-core)')};"></div>
-              </div>
-            </div>
-
-            <div class="node-metric-cell">
-              <span class="nm-label">TENSIÓN GPIO 34</span>
-              <div class="nm-number text-cyan">
-                ${voltText} <span class="nm-unit">V</span>
-              </div>
-              <div class="nm-mini-bar">
-                <div class="nm-bar-fill" style="width: ${Math.min(100, (n.voltage / 3.3) * 100)}%; background: var(--cyan-core);"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="node-footer">
-            <div class="hw-sensor-badge">
-              <span class="hw-dot ${n.hardwareHealth === 'OK' ? '' : 'error'}"></span>
-              <span>Sensor: ${n.hardwareHealth.replace(/_/g, ' ')}</span>
-            </div>
-            <span class="timestamp-view">🕒 ${formatLimaTime(n.lastSeen)} (${n.samplingInterval}s)</span>
-          </div>
-        </article>
-      `;
-    }).join('');
-
-    reservoirsGrid.innerHTML = cardsHtml;
-    stationsFullGrid.innerHTML = cardsHtml;
-
-    // Asignar click para abrir modal
-    document.querySelectorAll('.node-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const id = card.dataset.id;
-        const n = nodesMap.get(id);
-        if (n) openModal(n);
+        connectedSince = Date.now();
+        setStatus('online','En línea');
+        feedback('Conexión activa. Ya puedes consultar el resumen y los nodos.','success');
+        log('Conexión establecida. Suscripción de lectura a ' + TOPIC + '.','success');
       });
     });
-  }
-
-  // Modal de Ficha Técnica
-  function openModal(n) {
-    activeNodeId = n.id;
-    populateModalData(n);
-    stationModal.removeAttribute('hidden');
-    stationModal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-  }
-
-  function closeModal() {
-    activeNodeId = null;
-    stationModal.classList.remove('active');
-    stationModal.setAttribute('hidden', '');
-    document.body.style.overflow = '';
-  }
-
-  function populateModalData(n) {
-    $('modalStationId').textContent = `🚰 ${n.id}`;
-    $('modalLocation').textContent = n.location;
-    $('modalOriginTag').textContent = n.isPhysical ? 'FÍSICO REAL' : 'VIRTUAL DOCKER';
-    $('modalOriginTag').className = `badge-origin ${n.isPhysical ? 'physical' : ''}`;
-
-    const isS1 = n.regimen === 's1';
-    const isS2 = n.regimen === 's2';
-    const box = $('modalConditionBox');
-    const title = $('modalConditionTitle');
-    const desc = $('modalConditionDesc');
-
-    if (isS1) {
-      box.style.borderColor = 'var(--mint-core)';
-      box.style.background = 'rgba(0, 242, 169, 0.08)';
-      title.textContent = 'RÉGIMEN S1: LÍNEA BASE ESTABLE';
-      title.style.color = 'var(--mint-core)';
-      desc.textContent = 'Señal óptica nominal (~2133 cuentas). Dispersión mínima de luz infrarroja.';
-    } else if (isS2) {
-      box.style.borderColor = 'var(--amber-core)';
-      box.style.background = 'rgba(255, 183, 3, 0.08)';
-      title.textContent = 'RÉGIMEN S2: ATENUACIÓN POR SEDIMENTO';
-      title.style.color = 'var(--amber-core)';
-      desc.textContent = 'Dispersión óptica incrementada (~1882 cuentas) por presencia de partículas en suspensión.';
-    } else {
-      box.style.borderColor = 'var(--rose-core)';
-      box.style.background = 'rgba(255, 51, 102, 0.08)';
-      title.textContent = 'PERTURBACIÓN SEVERA / INYECCIÓN DE FALLA';
-      title.style.color = 'var(--rose-core)';
-      desc.textContent = 'Lectura anómala extrema (< 1000 cuentas) o interrupción eléctrica de la sonda.';
-    }
-
-    $('modalAdcVal').textContent = `${n.adcRaw} cuentas`;
-    $('modalVoltVal').textContent = n.voltage !== null ? `${n.voltage.toFixed(3)} V` : '—';
-    $('modalTempVal').textContent = n.temp !== null ? `${n.temp.toFixed(2)} °C` : '—';
-    $('modalIntervalVal').textContent = `${n.samplingInterval} s`;
-
-    // Historial
-    const historyRows = n.history.slice(-6).reverse().map(h => `
-      <div class="h-row">
-        <span class="h-time">${formatLimaTime(h.timestamp)}</span>
-        <span class="h-adc">${h.adc} cuentas</span>
-        <span class="h-volt">${h.volt !== null ? h.volt.toFixed(2) + ' V' : '—'}</span>
-        <span class="h-temp">${h.temp !== null ? h.temp.toFixed(1) + ' °C' : '—'}</span>
-      </div>
-    `).join('');
-
-    $('modalHistoryTable').innerHTML = historyRows || '<span style="color:var(--text-muted)">Sin histórico</span>';
-  }
-
-  // Tasa de Paquetes
-  setInterval(() => {
-    kpiPacketRate.textContent = packetsWindow;
-    packetsWindow = 0;
-  }, 1000);
-
-  // Inicialización de Eventos
-  function setupEventListeners() {
-    // 1-Clic Conectar
-    btnQuickConnect.addEventListener('click', () => {
-      syncBrokerTargetUI();
-      connectMqtt();
+    connection.on('message', (topic,payload) => {
+      if (client !== connection) return;
+      receive(topic,payload.toString());
     });
-
-    btnSettingsConnect.addEventListener('click', () => connectMqtt());
-    btnSettingsDisconnect.addEventListener('click', disconnectMqtt);
-    
-    connStatusBtn.addEventListener('click', () => {
-      document.querySelector('[data-tab="viewSettings"]').click();
+    connection.on('reconnect', () => {
+      if (client !== connection) return;
+      setStatus('connecting','Reintentando');
+      if (Date.now() - lastErrorAt > 8000) { lastErrorAt = Date.now(); log('Reintentando conexión con el broker.','warn'); }
     });
+    connection.on('offline', () => { if (client === connection) setStatus('connecting','Reconectando'); });
+    connection.on('error', error => {
+      if (client !== connection) return;
+      const rejected = [4,5].includes(error.code) || /not authorized|bad user|refused.*(4|5)/i.test(error.message || '');
+      if (rejected) {
+        disconnect(false);
+        setStatus('error','Acceso rechazado');
+        feedback('El broker rechazó las credenciales. Revisa el usuario y la contraseña.');
+        log('Autenticación rechazada por el broker.','error');
+      } else {
+        setStatus('error','Error de conexión');
+        feedback('No se pudo abrir el enlace. Revisa la dirección, la red Wi-Fi y el broker.');
+        if (Date.now() - lastErrorAt > 5000) { lastErrorAt = Date.now(); log('No se pudo abrir el enlace WebSocket.','error'); }
+      }
+    });
+    connection.on('close', () => {
+      if (client === connection && status === 'online') setStatus('connecting','Reconectando');
+    });
+  }
 
-    // Cerrar Modal
-    $('btnModalClose').onclick = closeModal;
-    $('btnModalDismiss').onclick = closeModal;
-    stationModal.onclick = (e) => {
-      if (e.target === stationModal) closeModal();
+  function receive(topic, payload) {
+    let raw;
+    try { raw = JSON.parse(payload); } catch (_) { log('Se descartó una trama con formato JSON no válido.','warn'); return; }
+    if (!raw || typeof raw !== 'object' || !raw.metrics || typeof raw.metrics !== 'object') return;
+    const m = raw.metrics;
+    const voltage = finite(m.pin_voltage_v) ?? finite(m.sensor_voltage);
+    const directAdc = finite(m.adc_raw);
+    if (directAdc === null && voltage === null) return;
+    const adc = Math.round(Math.max(0, Math.min(4095, directAdc ?? (voltage / 3.3) * 4095)));
+    const id = String(raw.device_id || topic.split('/')[1] || 'Nodo').slice(0,128);
+    const now = Date.now();
+    const previous = nodes.get(id);
+    const origin = String(raw.origin || '').toUpperCase();
+    const physical = /FISICO|PHYSICAL/.test(origin) || /FISICO/i.test(id) || directAdc !== null;
+    const delta = previous ? Math.max(.1, (now - previous.lastSeen) / 1000) : null;
+    const expected = previous?.averageDelta ?? (physical ? 4.5 : 3.5);
+    const missing = delta !== null && delta > Math.max(10, expected * 2.2) ? Math.max(1, Math.round(delta / expected) - 1) : 0;
+    const temperature = finite(m.temperature_c);
+    const temp = temperature !== null && temperature >= 0 && temperature <= 60 ? temperature : null;
+    const sample = {adc, voltage, temp, at:now};
+    const node = {
+      id, physical, adc, voltage, temp, derived:directAdc === null,
+      location:String(raw.location || id).replaceAll('_',' ').slice(0,160),
+      health:String(raw.hardware_health || 'UNKNOWN').slice(0,100),
+      trend:previous ? previous.trend + .3 * (adc - previous.trend) : adc,
+      count:(previous?.count ?? 0) + 1, gaps:(previous?.gaps ?? 0) + missing,
+      averageDelta:delta !== null && !missing && delta >= .8 && delta <= 12 ? .7 * expected + .3 * delta : expected,
+      history:[...(previous?.history ?? []),sample].slice(-36), lastSeen:now,
     };
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' || e.key === 'Esc') closeModal();
-    });
-
-    // Limpiar Terminal
-    $('btnTerminalClear').addEventListener('click', () => {
-      terminalOutput.innerHTML = '';
-      logM2M('Consola M2M reiniciada.', 'info');
-    });
-
-    // Presets de Red
-    $('presetWifiBtn').addEventListener('click', () => {
-      inputBroker.value = `ws://${MQTT_DEFAULTS.WIFI_HOST}:${MQTT_DEFAULTS.PORT}/mqtt`;
-      quickConnectTarget.textContent = inputBroker.value;
-      $('presetWifiBtn').classList.add('active');
-      $('presetLocalhostBtn').classList.remove('active');
-    });
-
-    $('presetLocalhostBtn').addEventListener('click', () => {
-      inputBroker.value = `ws://127.0.0.1:${MQTT_DEFAULTS.PORT}/mqtt`;
-      quickConnectTarget.textContent = inputBroker.value;
-      $('presetLocalhostBtn').classList.add('active');
-      $('presetWifiBtn').classList.remove('active');
-    });
-
-    // Botones de solución de problemas
-    $('btnRetryWifiPreset').addEventListener('click', () => {
-      inputBroker.value = `ws://${MQTT_DEFAULTS.WIFI_HOST}:${MQTT_DEFAULTS.PORT}/mqtt`;
-      quickConnectTarget.textContent = inputBroker.value;
-      connectMqtt(inputBroker.value);
-    });
-
-    $('btnRetryLocalhost').addEventListener('click', () => {
-      inputBroker.value = `ws://127.0.0.1:${MQTT_DEFAULTS.PORT}/mqtt`;
-      quickConnectTarget.textContent = inputBroker.value;
-      connectMqtt(inputBroker.value);
-    });
-
-    // Toggle de Contraseña
-    $('btnTogglePass').addEventListener('click', () => {
-      isPassVisible = !isPassVisible;
-      inputPass.type = isPassVisible ? 'text' : 'password';
-      $('btnTogglePass').textContent = isPassVisible ? '🙈' : '👁️';
-    });
+    nodes.set(id,node);
+    packetCount++;
+    if (!previous) log('Dispositivo detectado: ' + id + (physical ? ' · ESP32 físico.' : ' · Simulación virtual.'),'success');
+    if (missing) log('Salto temporal en ' + id + ': ' + delta.toFixed(1) + ' s entre lecturas.','warn');
+    if (previous?.health !== node.health && !['OK','UNKNOWN'].includes(node.health)) log(id + ': ' + healthDescription(node.health) + '.','warn');
+    for (const key of Object.keys(series)) {
+      const active = selectedNodes(key);
+      if (active.some(n => n.id === id)) {
+        series[key].push({value:average(active.map(n=>n.adc)), at:now});
+        if (series[key].length > 36) series[key].shift();
+      }
+    }
+    scheduleRender();
   }
 
-  // Arranque Inicial
-  setupNavigation();
-  setupEventListeners();
-  syncBrokerTargetUI();
-  logM2M('TurbiSense IoT inicializado. Señal óptica calibrada a resolución 12 bits.', 'info');
+  function bars(container, history) {
+    while (container.children.length < 36) container.append(element('span'));
+    const values = history.map(h => h.adc);
+    const low = Math.min(...values), high = Math.max(...values);
+    [...container.children].forEach((bar,index) => {
+      const sample = history[index];
+      bar.hidden = !sample;
+      if (sample) {
+        bar.style.height = (22 + 78 * (sample.adc - low) / Math.max(80, high - low)) + '%';
+        bar.style.opacity = String(.32 + .68 * (index + 1) / history.length);
+      }
+    });
+  }
+  function renderChart() {
+    const history = series[scope];
+    const line = $('mainChart').querySelector('.chart-line');
+    const area = $('mainChart').querySelector('.chart-area');
+    const dot = $('mainChart').querySelector('.chart-end');
+    $('chartEmpty').hidden = !!history.length;
+    dot.toggleAttribute('hidden', !history.length);
+    if (!history.length) { line.setAttribute('d',''); area.setAttribute('d',''); return; }
+    const values = history.map(h=>h.value);
+    const min = Math.min(...values), max = Math.max(...values);
+    const padding = Math.max(40,(max-min)*.25);
+    const bottom = Math.max(0,Math.floor(min-padding)), top = Math.min(4095,Math.ceil(max+padding));
+    const range = Math.max(1,top-bottom);
+    const points = values.map((value,index) => [40 + (index / Math.max(1,values.length-1)) * 628,160-(value-bottom)/range*140]);
+    const d = points.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+','+p[1].toFixed(1)).join(' ');
+    if (line.getAttribute('d') !== d) {
+      line.setAttribute('d',d);
+      area.setAttribute('d',d+' L'+points.at(-1)[0]+',160 L40,160 Z');
+      dot.setAttribute('cx',String(points.at(-1)[0])); dot.setAttribute('cy',String(points.at(-1)[1]));
+    }
+    text($('mainChart').querySelector('[data-axis=top]'),top);
+    text($('mainChart').querySelector('[data-axis=middle]'),Math.round((top+bottom)/2));
+    text($('mainChart').querySelector('[data-axis=bottom]'),bottom);
+    text($('chartSamples'), 'Últimas ' + history.length + ' muestras del resumen');
+    text($('chartTime'), clock.format(history[0].at) + ' — ' + clock.format(history.at(-1).at));
+  }
+  function createCard(node) {
+    const card = $('nodeTemplate').content.firstElementChild.cloneNode(true);
+    card.addEventListener('click',()=>openNode(node.id));
+    $('nodesGrid').append(card);
+    cards.set(node.id,card);
+    return card;
+  }
+  function createRecent(node) {
+    if (!recentRows.size) $('recentNodes').replaceChildren();
+    const row = element('button','recent-row');
+    row.type = 'button';
+    const symbol = element('span','recent-icon'); symbol.append(icon('nodes'));
+    const labels = element('span');
+    labels.append(element('span','recent-name'),element('span','recent-description'));
+    const value = element('span','recent-value');
+    value.append(document.createTextNode('—'),element('small','','ADC'));
+    row.append(symbol,labels,value,icon('arrow'));
+    row.addEventListener('click',()=>openNode(node.id));
+    $('recentNodes').append(row);
+    recentRows.set(node.id,row);
+    return row;
+  }
+  function renderNodes() {
+    const sorted = [...nodes.values()].sort((a,b)=>Number(b.physical)-Number(a.physical));
+    $('nodesEmpty').hidden = !!sorted.length;
+    $('navNodeCount').hidden = !sorted.length;
+    text($('navNodeCount'),sorted.length);
+    text($('nodeCountLabel'),sorted.length + (sorted.length === 1 ? ' dispositivo' : ' dispositivos'));
+    for (const node of sorted) {
+      const card = cards.get(node.id) || createCard(node);
+      text(card.querySelector('.node-title'),node.location);
+      text(card.querySelector('.node-id'),node.id);
+      text(card.querySelector('.node-badge'),node.physical?'ESP32 físico':'Simulación virtual');
+      card.querySelector('.node-badge').classList.toggle('physical',node.physical);
+      number(card.querySelector('.node-adc'),node.adc);
+      text(card.querySelector('.node-voltage'),format(node.voltage,2)+' V (pin)');
+      text(card.querySelector('.node-temp'),format(node.temp,1)+' °C');
+      text(card.querySelector('.node-freshness'),status === 'online' ? freshness(node) : 'Enlace pausado');
+      text(card.querySelector('.node-count'),node.count + ' muestras');
+      text(card.querySelector('.node-description'),node.health === 'OK' ? signalDescription(node.adc) : healthDescription(node.health));
+      card.dataset.stale = String(age(node) >= 30 || status !== 'online');
+      card.dataset.fault = String(!['OK','UNKNOWN'].includes(node.health));
+      card.setAttribute('aria-label','Ver detalle de '+node.location);
+      if (card.dataset.samples !== String(node.count)) { bars(card.querySelector('.node-bars'),node.history); card.dataset.samples = String(node.count); }
+      const recent = recentRows.get(node.id) || createRecent(node);
+      text(recent.querySelector('.recent-name'),node.location);
+      text(recent.querySelector('.recent-description'),(node.physical?'ESP32 físico':'Simulación virtual')+' · '+(status==='online'?freshness(node):'Enlace pausado'));
+      // Este valor comparte su nodo de texto con la unidad ADC.
+      if (recent.querySelector('.recent-value').firstChild.nodeValue !== String(node.adc)) recent.querySelector('.recent-value').firstChild.nodeValue = String(node.adc);
+      recent.hidden = sorted.indexOf(node) > 2;
+      card.style.order = String(sorted.indexOf(node));
+      recent.style.order = String(sorted.indexOf(node));
+    }
+  }
+  function openNode(id) {
+    selectedId = id;
+    renderDetail();
+    if (!$('nodeDialog').open) $('nodeDialog').showModal();
+  }
+  function renderDetail() {
+    const node = nodes.get(selectedId);
+    if (!node) return;
+    text($('detailName'),node.id);
+    text($('detailType'),node.physical?'ESP32 físico':'Simulación virtual');
+    text($('detailLocation'),node.location);
+    number($('detailAdc'),node.adc);
+    number($('detailTrend'),node.trend);
+    number($('detailVoltage'),node.voltage,3);
+    number($('detailTemp'),node.temp,1);
+    text($('detailAdcOrigin'),node.derived?'Derivado de tensión':'Lectura directa');
+    text($('detailHealth'),healthDescription(node.health));
+    text($('detailLastSeen'),clock.format(node.lastSeen)+' · Lima');
+    text($('detailContinuity'),node.count+' muestras · '+(node.gaps?node.gaps+' saltos detectados':'sin saltos detectados'));
+    text($('detailHistoryCount'),node.history.length+' muestras');
+    if ($('detailBars').dataset.samples !== node.id+node.count) {
+      bars($('detailBars'),node.history);
+      $('detailBars').dataset.samples = node.id+node.count;
+      $('detailReadings').replaceChildren(...node.history.slice(-4).reverse().map(sample=>{
+        const row = element('div','detail-reading');
+        row.append(element('span','',clock.format(sample.at)),element('span','',sample.adc+' ADC · '+format(sample.voltage,2)+' V · '+format(sample.temp,1)+' °C'));
+        return row;
+      }));
+    }
+  }
+  function render() {
+    frame = 0;
+    const active = selectedNodes();
+    const adc = average(active.map(n=>n.adc));
+    number($('signalValue'),adc);
+    number($('voltageValue'),average(active.map(n=>n.voltage)),2,'V');
+    number($('temperatureValue'),average(active.map(n=>n.temp)),1,'°C');
+    number($('trendValue'),average(active.map(n=>n.trend)),0,'ADC');
+    text($('signalInterpretation'),scope==='physical' && !active.length ? 'Esperando lecturas recientes del ESP32 físico.' : signalDescription(adc));
+    const hasPhysical = active.some(n=>n.physical);
+    text($('signalSource'),!active.length?'Esperando datos':status!=='online'?'Enlace pausado':active.length===1?(hasPhysical?'ESP32 físico · en vivo':'Nodo virtual · en vivo'):active.length+' nodos · promedio en vivo');
+    $('signalSource').dataset.live = String(status==='online' && !!active.length);
+    text($('sourceDescription'),hasPhysical && scope==='auto'?'Mostrando el ESP32 físico con prioridad.':scope==='physical'?'Solo lecturas del hardware ESP32 físico.':active.length?'Mostrando '+active.length+' '+(hasPhysical?'dispositivos del sistema.':'nodos virtuales de prueba.'):'El ESP32 físico tendrá prioridad al conectarse.');
+    text($('sessionNodes'),status==='online'?[...nodes.values()].filter(n=>age(n)<30).length:0);
+    text($('sessionPackets'),packetCount.toLocaleString('es-PE'));
+    text($('sessionDuration'),status==='online' && connectedSince?duration((Date.now()-connectedSince)/1000):'—');
+    renderChart();
+    renderNodes();
+    if ($('nodeDialog').open) renderDetail();
+  }
+  function scheduleRender() { if (!frame) frame = requestAnimationFrame(render); }
 
-  // Conexión inicial automática suave
-  setTimeout(() => {
-    connectMqtt();
-  }, 300);
-
+  document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>navigate(button.dataset.view)));
+  document.querySelectorAll('[data-go]').forEach(button=>button.addEventListener('click',()=>{
+    navigate(button.dataset.go);
+    if (button.dataset.go==='ajustes') $('passwordInput').focus({preventScroll:true});
+  }));
+  document.querySelector('.brand').addEventListener('click',event=>{event.preventDefault();navigate('resumen');});
+  document.querySelectorAll('[data-theme-choice]').forEach(button=>button.addEventListener('click',()=>setTheme(button.dataset.themeChoice)));
+  document.querySelectorAll('[data-scope]').forEach(button=>button.addEventListener('click',()=>{
+    scope = button.dataset.scope;
+    document.querySelectorAll('[data-scope]').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));
+    scheduleRender();
+  }));
+  $('connectionForm').addEventListener('submit',event=>{event.preventDefault();connect();});
+  $('disconnectButton').addEventListener('click',()=>disconnect());
+  $('connectionStatus').addEventListener('click',()=>navigate(status==='online'?'nodos':'ajustes'));
+  $('summaryConnect').addEventListener('click',()=>{navigate('ajustes');$('passwordInput').focus({preventScroll:true});});
+  $('togglePassword').addEventListener('click',()=>{
+    const visible = $('passwordInput').type==='password';
+    $('passwordInput').type = visible?'text':'password';
+    $('togglePassword').setAttribute('aria-pressed',String(visible));
+    text($('togglePassword'),visible?'Ocultar':'Mostrar');
+  });
+  $('clearLogs').addEventListener('click',()=>{$('eventLog').replaceChildren();$('logsEmpty').hidden=false;text($('logCount'),'0 eventos');});
+  $('closeDialog').addEventListener('click',()=>$('nodeDialog').close());
+  $('backFromDialog').addEventListener('click',()=>$('nodeDialog').close());
+  $('nodeDialog').addEventListener('close',()=>selectedId=null);
+  $('nodeDialog').addEventListener('click',event=>{
+    const rect = $('nodeDialog').getBoundingClientRect();
+    if (event.target===$('nodeDialog') && (event.clientX<rect.left || event.clientX>rect.right || event.clientY<rect.top || event.clientY>rect.bottom)) $('nodeDialog').close();
+  });
+  systemTheme.addEventListener('change',()=>{if(themeMode==='system')setTheme('system');});
+  window.addEventListener('resize',positionNavigation);
+  window.addEventListener('hashchange',()=>navigate(location.hash.slice(1)));
+  window.addEventListener('pagehide',()=>{if(client)client.end(true);});
+  const localBroker = (location.protocol==='https:'?'wss://':'ws://')+(location.hostname||'localhost')+':8084/mqtt';
+  $('brokerInput').value = storage('broker') || localBroker;
+  $('usernameInput').value = storage('username') || 'mobile_monitor';
+  setTheme(storage('theme') || 'light');
+  navigate(location.hash.slice(1) || 'resumen',false);
+  log('Panel listo. Configura la conexión para recibir lecturas.');
+  setInterval(scheduleRender,1000);
 })();
