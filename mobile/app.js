@@ -247,6 +247,34 @@
     });
   }
 
+  function classifyProvenance(raw) {
+    if (raw && raw.simulated === true) return 'virtual';
+    const origin = String(raw?.origin ?? raw?.source_origin ?? '').trim().toUpperCase();
+    if (origin === 'PHYSICAL_REAL' || origin === 'FISICO_REAL') return 'physical';
+    if (origin === 'VIRTUAL_SIMULATED' || origin === 'VIRTUAL_DOCKER' || origin === 'SIMULATED') return 'virtual';
+    return 'unknown';
+  }
+  function provenanceLabel(provenance) {
+    if (provenance === 'physical') return 'ESP32 físico';
+    if (provenance === 'virtual') return 'Simulación virtual';
+    return 'Origen desconocido';
+  }
+  function parseTemperature(metrics) {
+    const rawTemp = finite(metrics?.temperature_raw_c) ?? finite(metrics?.temperature_c);
+    const declaredValid = typeof metrics?.temperature_valid === 'boolean' ? metrics.temperature_valid : null;
+    const tempValid = rawTemp !== null && rawTemp >= 0 && rawTemp <= 60 && declaredValid !== false;
+    return {
+      temp: tempValid ? rawTemp : null,
+      tempRaw: rawTemp,
+      tempValid,
+    };
+  }
+  function parseSyncLabel(syncStatus) {
+    if (syncStatus === 'NTP_SYNCED') return 'NTP UTC';
+    if (syncStatus === 'HOST_SYNCED') return 'Host UTC';
+    if (syncStatus === 'UNSYNCED') return 'Sin sincronizar';
+    return 'Legado sin marca';
+  }
   function receive(topic, payload) {
     let raw;
     try { raw = JSON.parse(payload); } catch (_) { log('Se descartó una trama con formato JSON no válido.','warn'); return; }
@@ -259,16 +287,39 @@
     const id = String(raw.device_id || topic.split('/')[1] || 'Nodo').slice(0,128);
     const now = Date.now();
     const previous = nodes.get(id);
-    const origin = String(raw.origin || '').toUpperCase();
-    const physical = /FISICO|PHYSICAL/.test(origin) || /FISICO/i.test(id) || directAdc !== null;
+    const provenance = classifyProvenance(raw);
+    const physical = provenance === 'physical';
+    const bootId = typeof raw.boot_id === 'string' && raw.boot_id.trim() ? raw.boot_id.trim().slice(0, 64) : null;
+    const rawSeq = raw.sequence ?? raw.seq;
+    const seq = typeof rawSeq === 'number' && Number.isInteger(rawSeq) && rawSeq >= 0 ? rawSeq : null;
+    const eventId = typeof raw.event_id === 'string' && raw.event_id.trim()
+      ? raw.event_id.trim().slice(0, 128)
+      : (bootId && seq !== null ? id + ':' + bootId + ':' + seq : null);
+    const syncStatus = typeof raw.clock_sync_status === 'string' && raw.clock_sync_status.trim()
+      ? raw.clock_sync_status.trim().toUpperCase()
+      : (raw.timestamp_synced === true ? 'NTP_SYNCED' : (raw.timestamp_synced === false ? 'UNSYNCED' : 'LEGACY_UNKNOWN'));
+
+    const rebooted = Boolean(previous && bootId && previous.bootId && bootId !== previous.bootId);
+    const isDuplicate = Boolean(previous && bootId && previous.bootId === bootId && seq !== null && previous.seq === seq);
+    if (isDuplicate) {
+      log('Evento duplicado omitido en ' + id + ' (' + eventId + ').', 'warn');
+      return;
+    }
+
     const delta = previous ? Math.max(.1, (now - previous.lastSeen) / 1000) : null;
     const expected = previous?.averageDelta ?? (physical ? 4.5 : 3.5);
-    const missing = delta !== null && delta > Math.max(10, expected * 2.2) ? Math.max(1, Math.round(delta / expected) - 1) : 0;
-    const temperature = finite(m.temperature_c);
-    const temp = temperature !== null && temperature >= 0 && temperature <= 60 ? temperature : null;
+    let missing = 0;
+    if (!rebooted && previous && bootId && previous.bootId === bootId && seq !== null && previous.seq !== null) {
+      if (seq > previous.seq + 1) missing = seq - previous.seq - 1;
+    } else if (!rebooted && delta !== null && delta > Math.max(10, expected * 2.2)) {
+      missing = Math.max(1, Math.round(delta / expected) - 1);
+    }
+
+    const {temp, tempRaw, tempValid} = parseTemperature(m);
     const sample = {adc, voltage, temp, at:now};
     const node = {
-      id, physical, adc, voltage, temp, derived:directAdc === null,
+      id, physical, provenance, adc, voltage, temp, tempRaw, tempValid, derived:directAdc === null,
+      bootId, seq, eventId, syncStatus,
       location:String(raw.location || id).replaceAll('_',' ').slice(0,160),
       health:String(raw.hardware_health || 'UNKNOWN').slice(0,100),
       trend:previous ? previous.trend + .3 * (adc - previous.trend) : adc,
@@ -278,8 +329,10 @@
     };
     nodes.set(id,node);
     packetCount++;
-    if (!previous) log('Dispositivo detectado: ' + id + (physical ? ' · ESP32 físico.' : ' · Simulación virtual.'),'success');
-    if (missing) log('Salto temporal en ' + id + ': ' + delta.toFixed(1) + ' s entre lecturas.','warn');
+    if (!previous) log('Dispositivo detectado: ' + id + ' · ' + provenanceLabel(provenance) + '.','success');
+    if (rebooted) log('Reinicio detectado en ' + id + ' (boot_id ' + bootId + ').','warn');
+    if (missing) log('Salto de continuidad en ' + id + ': ' + missing + ' evento(s) ausente(s) (' + delta.toFixed(1) + ' s).','warn');
+    if (tempRaw !== null && !tempValid) log('Temperatura inválida conservada en ' + id + ': ' + tempRaw.toFixed(2) + ' °C crudo.','warn');
     if (previous?.health !== node.health && !['OK','UNKNOWN'].includes(node.health)) log(id + ': ' + healthDescription(node.health) + '.','warn');
     for (const key of Object.keys(series)) {
       const active = selectedNodes(key);
@@ -362,21 +415,21 @@
       const card = cards.get(node.id) || createCard(node);
       text(card.querySelector('.node-title'),node.location);
       text(card.querySelector('.node-id'),node.id);
-      text(card.querySelector('.node-badge'),node.physical?'ESP32 físico':'Simulación virtual');
+      text(card.querySelector('.node-badge'),provenanceLabel(node.provenance));
       card.querySelector('.node-badge').classList.toggle('physical',node.physical);
       number(card.querySelector('.node-adc'),node.adc);
       text(card.querySelector('.node-voltage'),format(node.voltage,2)+' V (pin)');
-      text(card.querySelector('.node-temp'),format(node.temp,1)+' °C');
+      text(card.querySelector('.node-temp'),node.temp !== null ? format(node.temp,1)+' °C' : (node.tempRaw !== null ? 'Inválida' : '— °C'));
       text(card.querySelector('.node-freshness'),status === 'online' ? freshness(node) : 'Enlace pausado');
       text(card.querySelector('.node-count'),node.count + ' muestras');
       text(card.querySelector('.node-description'),node.health === 'OK' ? signalDescription(node.adc) : healthDescription(node.health));
       card.dataset.stale = String(age(node) >= 30 || status !== 'online');
-      card.dataset.fault = String(!['OK','UNKNOWN'].includes(node.health));
+      card.dataset.fault = String(!['OK','UNKNOWN'].includes(node.health) || (node.tempRaw !== null && !node.tempValid));
       card.setAttribute('aria-label','Ver detalle de '+node.location);
       if (card.dataset.samples !== String(node.count)) { bars(card.querySelector('.node-bars'),node.history); card.dataset.samples = String(node.count); }
       const recent = recentRows.get(node.id) || createRecent(node);
       text(recent.querySelector('.recent-name'),node.location);
-      text(recent.querySelector('.recent-description'),(node.physical?'ESP32 físico':'Simulación virtual')+' · '+(status==='online'?freshness(node):'Enlace pausado'));
+      text(recent.querySelector('.recent-description'),provenanceLabel(node.provenance)+' · '+(status==='online'?freshness(node):'Enlace pausado'));
       // Este valor comparte su nodo de texto con la unidad ADC.
       if (recent.querySelector('.recent-value').firstChild.nodeValue !== String(node.adc)) recent.querySelector('.recent-value').firstChild.nodeValue = String(node.adc);
       recent.hidden = sorted.indexOf(node) > 2;
@@ -393,16 +446,17 @@
     const node = nodes.get(selectedId);
     if (!node) return;
     text($('detailName'),node.id);
-    text($('detailType'),node.physical?'ESP32 físico':'Simulación virtual');
+    text($('detailType'),provenanceLabel(node.provenance));
     text($('detailLocation'),node.location);
     number($('detailAdc'),node.adc);
     number($('detailTrend'),node.trend);
     number($('detailVoltage'),node.voltage,3);
     number($('detailTemp'),node.temp,1);
     text($('detailAdcOrigin'),node.derived?'Derivado de tensión':'Lectura directa');
-    text($('detailHealth'),healthDescription(node.health));
-    text($('detailLastSeen'),clock.format(node.lastSeen)+' · Lima');
-    text($('detailContinuity'),node.count+' muestras · '+(node.gaps?node.gaps+' saltos detectados':'sin saltos detectados'));
+    const healthBase = healthDescription(node.health);
+    text($('detailHealth'),node.tempRaw !== null && !node.tempValid ? healthBase + ' · Temp. inválida (' + node.tempRaw.toFixed(1) + ' °C crudo)' : healthBase);
+    text($('detailLastSeen'),clock.format(node.lastSeen)+' · Lima · '+parseSyncLabel(node.syncStatus));
+    text($('detailContinuity'),node.count+' muestras · '+(node.gaps?node.gaps+' saltos detectados':'sin saltos detectados')+(node.eventId?' · '+node.eventId:''));
     text($('detailHistoryCount'),node.history.length+' muestras');
     if ($('detailBars').dataset.samples !== node.id+node.count) {
       bars($('detailBars'),node.history);
@@ -424,9 +478,11 @@
     number($('trendValue'),average(active.map(n=>n.trend)),0,'ADC');
     text($('signalInterpretation'),scope==='physical' && !active.length ? 'Esperando lecturas recientes del ESP32 físico.' : signalDescription(adc));
     const hasPhysical = active.some(n=>n.physical);
-    text($('signalSource'),!active.length?'Esperando datos':status!=='online'?'Enlace pausado':active.length===1?(hasPhysical?'ESP32 físico · en vivo':'Nodo virtual · en vivo'):active.length+' nodos · promedio en vivo');
+    const allUnknown = active.length > 0 && active.every(n=>n.provenance==='unknown');
+    const singleSourceLabel = active.length === 1 ? (hasPhysical ? 'ESP32 físico · en vivo' : (allUnknown ? 'Origen desconocido · en vivo' : 'Nodo virtual · en vivo')) : '';
+    text($('signalSource'),!active.length?'Esperando datos':status!=='online'?'Enlace pausado':active.length===1?singleSourceLabel:active.length+' nodos · promedio en vivo');
     $('signalSource').dataset.live = String(status==='online' && !!active.length);
-    text($('sourceDescription'),hasPhysical && scope==='auto'?'Mostrando el ESP32 físico con prioridad.':scope==='physical'?'Solo lecturas del hardware ESP32 físico.':active.length?'Mostrando '+active.length+' '+(hasPhysical?'dispositivos del sistema.':'nodos virtuales de prueba.'):'El ESP32 físico tendrá prioridad al conectarse.');
+    text($('sourceDescription'),hasPhysical && scope==='auto'?'Mostrando el ESP32 físico con prioridad.':scope==='physical'?'Solo lecturas del hardware ESP32 físico.':active.length?'Mostrando '+active.length+' '+(hasPhysical?'dispositivos del sistema.':(allUnknown?'nodos de origen no declarado.':'nodos virtuales de prueba.')):'El ESP32 físico tendrá prioridad al conectarse.');
     text($('sessionNodes'),status==='online'?[...nodes.values()].filter(n=>age(n)<30).length:0);
     text($('sessionPackets'),packetCount.toLocaleString('es-PE'));
     text($('sessionDuration'),status==='online' && connectedSince?duration((Date.now()-connectedSince)/1000):'—');

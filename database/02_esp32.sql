@@ -58,13 +58,13 @@ BEGIN
             COMMENT '0 = No calibrada en laboratorio; 1 = Calibrada con estandares formazina';
     END IF;
 
-    -- Columna procedencia
+    -- Columna procedencia (no etiquetar filas históricas sin registro como físicas)
     IF NOT EXISTS (
         SELECT 1 FROM information_schema.COLUMNS 
         WHERE TABLE_SCHEMA = 'emqx_db' AND TABLE_NAME = 'telemetria' AND COLUMN_NAME = 'procedencia'
     ) THEN
-        ALTER TABLE telemetria ADD COLUMN procedencia ENUM('FISICO_REAL', 'VIRTUAL_DOCKER') DEFAULT 'FISICO_REAL' 
-            COMMENT 'Origen ciberfisico del registro';
+        ALTER TABLE telemetria ADD COLUMN procedencia ENUM('FISICO_REAL', 'VIRTUAL_DOCKER', 'DESCONOCIDO') NULL DEFAULT 'DESCONOCIDO' 
+            COMMENT 'Origen ciberfisico del registro (DESCONOCIDO para filas heredadas sin origen)';
     END IF;
 END$$
 

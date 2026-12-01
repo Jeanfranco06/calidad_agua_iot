@@ -8,6 +8,8 @@
 
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <esp_system.h>
+#include <math.h>
 #include "config.h"
 #include "sensors.h"
 #include "ntp_helper.h"
@@ -24,6 +26,17 @@ static unsigned long lastMqttRetryMillis = 0;
 
 static int currentIntervalSec = DEFAULT_INTERVAL_SEC;
 static bool nodeInStandby = false;
+
+// Trazabilidad por arranque y contadores separados (adquisición / intento / resultado local)
+static char bootId[17] = {0};
+static uint32_t eventSequence = 0;
+static uint32_t publishAttempts = 0;
+static uint32_t publishAccepted = 0;
+static uint32_t publishRejected = 0;
+static uint32_t publishSkippedOffline = 0;
+
+static const uint16_t MQTT_PACKET_BUFFER_BYTES = 1024;
+static const size_t JSON_PAYLOAD_BUFFER_BYTES = 896;
 
 // -------------------------------------------------------------
 // MANEJO DE COMANDOS ENTRANTES MQTT (cistern/<dev_id>/commands)
@@ -115,75 +128,160 @@ void checkMqttConnection() {
 }
 
 // -------------------------------------------------------------
-// ENVÍO DE TELEMETRÍA CIBERFÍSICA
+// ADQUISICIÓN Y ENVÍO DE TELEMETRÍA CIBERFÍSICA TRAZABLE
 // -------------------------------------------------------------
 void publishTelemetry() {
-    if (!mqttClient.connected()) {
-        return;
-    }
+    // El contador aumenta exactamente una vez por cada ciclo de adquisición programado.
+    eventSequence++;
 
     SensorData sensors = readSensors();
-    unsigned long epoch = getUnixEpoch();
+    uint64_t uptimeMs = getUptimeMs();
+    uint64_t capturedEpochMs = 0;
+    char capturedIsoUtc[32] = {0};
+    bool ntpSynced = getUtcTimestampMs(&capturedEpochMs, capturedIsoUtc, sizeof(capturedIsoUtc));
 
-    bool ntpSynced = isNtpSynced();
+    char eventId[96];
+    snprintf(eventId, sizeof(eventId), "%s:%s:%lu",
+             DEVICE_ID, bootId, (unsigned long)eventSequence);
+
     char tempStr[16];
-    if (sensors.temp_valid) {
+    if (sensors.temp_valid && isfinite(sensors.temperature_c)) {
         snprintf(tempStr, sizeof(tempStr), "%.2f", sensors.temperature_c);
     } else {
         snprintf(tempStr, sizeof(tempStr), "null");
     }
 
-    char epochStr[24];
-    if (ntpSynced) {
-        snprintf(epochStr, sizeof(epochStr), "%lu", epoch);
+    char tempRawStr[16];
+    if (isfinite(sensors.temperature_c)) {
+        snprintf(tempRawStr, sizeof(tempRawStr), "%.2f", sensors.temperature_c);
     } else {
-        snprintf(epochStr, sizeof(epochStr), "null");
+        snprintf(tempRawStr, sizeof(tempRawStr), "null");
     }
 
-    // Construcción del payload JSON con rigor científico:
+    char epochSecStr[24];
+    char epochMsStr[28];
+    char isoUtcJson[40];
+    const char* syncStatus = ntpSynced ? "NTP_SYNCED" : "UNSYNCED";
+    if (ntpSynced) {
+        snprintf(epochSecStr, sizeof(epochSecStr), "%lu", (unsigned long)(capturedEpochMs / 1000ULL));
+        snprintf(epochMsStr, sizeof(epochMsStr), "%llu", (unsigned long long)capturedEpochMs);
+        snprintf(isoUtcJson, sizeof(isoUtcJson), "\"%s\"", capturedIsoUtc);
+    } else {
+        snprintf(epochSecStr, sizeof(epochSecStr), "null");
+        snprintf(epochMsStr, sizeof(epochMsStr), "null");
+        snprintf(isoUtcJson, sizeof(isoUtcJson), "null");
+    }
+
+    Serial.printf(
+        "[ADQUISICION] event_id=%s seq=%lu uptime_ms=%llu ntp=%s utc=%s adc=%d v_pin=%.3f temp_raw=%s temp_valid=%s salud=%s\n",
+        eventId,
+        (unsigned long)eventSequence,
+        (unsigned long long)uptimeMs,
+        syncStatus,
+        ntpSynced ? capturedIsoUtc : "UNSYNCED",
+        sensors.raw_adc,
+        sensors.pin_voltage_v,
+        tempRawStr,
+        sensors.temp_valid ? "true" : "false",
+        sensors.hardware_health
+    );
+
+    if (!mqttClient.connected()) {
+        publishSkippedOffline++;
+        Serial.printf(
+            "[PUBLICACION_OMITIDA_OFFLINE] event_id=%s acq=%lu att=%lu ok=%lu fail=%lu skip_offline=%lu\n",
+            eventId,
+            (unsigned long)eventSequence,
+            (unsigned long)publishAttempts,
+            (unsigned long)publishAccepted,
+            (unsigned long)publishRejected,
+            (unsigned long)publishSkippedOffline
+        );
+        return;
+    }
+
+    // Construcción del payload JSON con trazabilidad y rigor científico:
     // turbidity_ntu es estrictamente NULL al no contar con curva nefelométrica certificada.
-    // La estimación teórica del modelo físico se transmite como turbidity_estimated_ntu.
-    char jsonBuffer[512];
-    snprintf(jsonBuffer, sizeof(jsonBuffer),
+    char jsonBuffer[JSON_PAYLOAD_BUFFER_BYTES];
+    int written = snprintf(jsonBuffer, sizeof(jsonBuffer),
         "{"
+          "\"schema_version\":2,"
           "\"device_id\":\"%s\","
+          "\"boot_id\":\"%s\","
+          "\"sequence\":%lu,"
+          "\"event_id\":\"%s\","
           "\"location\":\"%s\","
+          "\"origin\":\"%s\","
           "\"timestamp\":%s,"
           "\"timestamp_synced\":%s,"
+          "\"captured_at_utc_ms\":%s,"
+          "\"captured_at_utc\":%s,"
+          "\"uptime_ms\":%llu,"
+          "\"clock_sync_status\":\"%s\","
+          "\"clock_offset_ms\":null,"
           "\"hardware_health\":\"%s\","
-          "\"origin\":\"%s\","
           "\"metrics\":{"
             "\"turbidity_ntu\":null,"
             "\"turbidity_estimated_ntu\":%.2f,"
             "\"turbidity_calibrated\":false,"
             "\"temperature_c\":%s,"
+            "\"temperature_raw_c\":%s,"
+            "\"temperature_valid\":%s,"
             "\"pin_voltage_v\":%.3f,"
             "\"sensor_voltage_v\":%.3f,"
             "\"adc_raw\":%d"
           "}"
         "}",
         DEVICE_ID,
+        bootId,
+        (unsigned long)eventSequence,
+        eventId,
         DEVICE_LOCATION,
-        epochStr,
-        ntpSynced ? "true" : "false",
-        sensors.hardware_health,
         NODE_ORIGIN,
+        epochSecStr,
+        ntpSynced ? "true" : "false",
+        epochMsStr,
+        isoUtcJson,
+        (unsigned long long)uptimeMs,
+        syncStatus,
+        sensors.hardware_health,
         sensors.turbidity_estimated_ntu,
         tempStr,
+        tempRawStr,
+        sensors.temp_valid ? "true" : "false",
         sensors.pin_voltage_v,
         sensors.sensor_voltage_v,
         sensors.raw_adc
     );
 
+    if (written < 0 || (size_t)written >= sizeof(jsonBuffer)) {
+        publishRejected++;
+        Serial.printf("[PUBLICACION_ERROR] Payload JSON truncado (%d bytes >= %u). event_id=%s\n",
+                      written, (unsigned)sizeof(jsonBuffer), eventId);
+        return;
+    }
+
+    publishAttempts++;
     bool ok = mqttClient.publish(TOPIC_TELEMETRY, jsonBuffer, false);
 
     if (ok) {
-        Serial.printf("[TELEMETRÍA TX] -> Topico: %s\n", TOPIC_TELEMETRY);
-        Serial.printf("  ADC: %d | V_pin: %.3f V | V_sensor: %.3f V | Temp: %s °C | Est. NTU: %.2f (No calibrado) | Salud: %s | NTP: %s\n",
-                      sensors.raw_adc, sensors.pin_voltage_v, sensors.sensor_voltage_v,
-                      tempStr, sensors.turbidity_estimated_ntu, sensors.hardware_health, ntpSynced ? "SYNC" : "OFFLINE");
+        publishAccepted++;
+        Serial.printf("[PUBLICACION_OK] topico=%s event_id=%s bytes=%d qos=0 acq=%lu att=%lu ok=%lu fail=%lu skip=%lu\n",
+                      TOPIC_TELEMETRY, eventId, written,
+                      (unsigned long)eventSequence,
+                      (unsigned long)publishAttempts,
+                      (unsigned long)publishAccepted,
+                      (unsigned long)publishRejected,
+                      (unsigned long)publishSkippedOffline);
     } else {
-        Serial.printf("[TELEMETRÍA ERROR] Fallo al publicar payload (tamano: %d bytes)\n", strlen(jsonBuffer));
+        publishRejected++;
+        Serial.printf("[PUBLICACION_ERROR] Fallo local PubSubClient (state=%d, bytes=%d, buf=%u) event_id=%s acq=%lu att=%lu ok=%lu fail=%lu skip=%lu\n",
+                      mqttClient.state(), written, (unsigned)MQTT_PACKET_BUFFER_BYTES, eventId,
+                      (unsigned long)eventSequence,
+                      (unsigned long)publishAttempts,
+                      (unsigned long)publishAccepted,
+                      (unsigned long)publishRejected,
+                      (unsigned long)publishSkippedOffline);
     }
 }
 
@@ -202,17 +300,24 @@ void setup() {
     // Inicialización de hardware y sensores
     initSensors();
 
-    // Inicialización de conexión Wi-Fi (no bloqueante)
+    // Inicialización de conexión Wi-Fi (no bloqueante; también habilita RNG hardware)
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     Serial.printf("[INICIO] Conectando a Wi-Fi: %s ...\n", WIFI_SSID);
 
+    // Identificador de arranque de 64 bits (evita colisiones de secuencia tras reinicios)
+    uint32_t r1 = esp_random();
+    uint32_t r2 = esp_random();
+    snprintf(bootId, sizeof(bootId), "%08lx%08lx", (unsigned long)r1, (unsigned long)r2);
+    Serial.printf("[INICIO] Boot ID unico: %s | Buffer MQTT: %u bytes | Buffer JSON: %u bytes\n",
+                  bootId, (unsigned)MQTT_PACKET_BUFFER_BYTES, (unsigned)JSON_PAYLOAD_BUFFER_BYTES);
+
     // Configuración del cliente MQTT
     mqttClient.setServer(MQTT_BROKER_HOST, MQTT_BROKER_PORT);
     mqttClient.setCallback(onMqttCommandReceived);
-    mqttClient.setBufferSize(512); // Ampliar buffer para soportar payload JSON completo
+    mqttClient.setBufferSize(MQTT_PACKET_BUFFER_BYTES);
 
-    // Iniciar servicio NTP para marcas temporales epoch
+    // Iniciar servicio NTP para marcas temporales UTC
     initNtp();
 }
 
