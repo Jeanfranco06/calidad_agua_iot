@@ -6,6 +6,8 @@ backups/
 # Secretos y variables de entorno reales
 .env
 *.env.local
+deploy/lan/.env.*
+!deploy/lan/.env.*.example
 secrets/
 *.key
 *.pem

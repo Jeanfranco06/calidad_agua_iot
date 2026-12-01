@@ -293,6 +293,7 @@ const repoRoot = path.resolve(__dirname, '..');
     Number,
     Boolean,
     URL,
+    URLSearchParams,
   };
   const instrumented = appSource.replace(
     'function scheduleRender()',
@@ -346,5 +347,39 @@ const repoRoot = path.resolve(__dirname, '..');
   renderNow();
   assert.equal(doc.getElementById('sessionPackets').textContent, '4');
   assert.equal(doc.getElementById('sessionReceived').textContent, '7');
+  assert.equal(doc.getElementById('brokerInput').value, 'ws://localhost:8084/mqtt');
   console.log('[OK] Panel web (mobile/app.js) verificado: 10->11->10->12, duplicados, arranque anterior y contadores');
+
+  // Modo LAN (Laptop C): debe usar broker de A y NUNCA caer a la IP de C cuando falta brokerUrl
+  const runBrokerInit = (hostname, cfgObj, storedBroker = null) => {
+    const lanElements = new Map();
+    const lanDoc = {
+      ...doc,
+      getElementById(id) {
+        if (!lanElements.has(id)) lanElements.set(id, makeEl(id));
+        return lanElements.get(id);
+      },
+      querySelector(sel) { return makeEl(sel); },
+    };
+    const lanCtx = {
+      ...ctx,
+      document: lanDoc,
+      window: {addEventListener() {}, scrollTo() {}, mqtt: null, TURBISENSE_CONFIG: cfgObj},
+      location: {protocol: 'http:', hostname, hash: '', search: ''},
+      localStorage: {getItem: k => (k === 'turbisense.broker' ? storedBroker : null), setItem() {}},
+      URLSearchParams,
+    };
+    vm.runInNewContext(appSource, lanCtx);
+    return lanDoc.getElementById('brokerInput').value;
+  };
+
+  assert.equal(
+    runBrokerInit('192.168.1.30', {mode: 'lan', brokerUrl: 'ws://192.168.1.10:8084/mqtt'}, 'ws://localhost:8084/mqtt'),
+    'ws://192.168.1.10:8084/mqtt',
+  );
+  assert.equal(
+    runBrokerInit('192.168.1.30', {mode: 'lan', brokerUrl: ''}, null),
+    '',
+  );
+  console.log('[OK] Panel web en modo LAN usa broker de A y nunca hereda IP de C por defecto');
 }

@@ -30,6 +30,7 @@ MQTT_BACKEND_PASS = os.getenv("MQTT_PASS_BACKEND", "")
 
 DB_CONFIG = {
     "host": os.getenv("DB_HOST", "mysql_server"),
+    "port": int(os.getenv("DB_PORT", 3306)),
     "user": os.getenv("DB_USER", "emqx_user"),
     "password": os.getenv("DB_PASSWORD", "emqx_pass"),
     "database": os.getenv("DB_NAME", "emqx_db"),
@@ -946,19 +947,27 @@ if __name__ == "__main__":
         print(f"[SALIDA FATAL] {schema_err}", file=sys.stderr, flush=True)
         raise SystemExit(1)
 
-    # Control de simulación del nodo físico:
-    # Por defecto FALSE cuando se integra hardware real, evitando colisiones de Client ID en EMQX
+    # Control de simulación de nodos virtuales y del nodo físico:
+    # ENABLE_VIRTUAL_NODES=true conserva el comportamiento local por defecto;
+    # false permite ejecutar solo el motor de reglas backend (ej. demostración con ESP32 real).
+    enable_virtual = os.getenv("ENABLE_VIRTUAL_NODES", "true").strip().lower() in ("true", "1", "yes")
     simulate_physical = os.getenv("SIMULATE_PHYSICAL_NODE", "false").strip().lower() in ("true", "1", "yes")
 
     nodes_to_run = []
-    for node_cfg in CONFIG_NODES:
-        if node_cfg["device_id"] == "ESP32_FISICO_UNT" and not simulate_physical:
-            print(
-                "[SIMULADOR] Simulación de 'ESP32_FISICO_UNT' DESACTIVADA para permitir conexión de hardware físico real.",
-                flush=True,
-            )
-            continue
-        nodes_to_run.append(node_cfg)
+    if not enable_virtual:
+        print(
+            "[SIMULADOR] Nodos virtuales DESACTIVADOS (ENABLE_VIRTUAL_NODES=false); ejecutando solo backend de reglas.",
+            flush=True,
+        )
+    else:
+        for node_cfg in CONFIG_NODES:
+            if node_cfg["device_id"] == "ESP32_FISICO_UNT" and not simulate_physical:
+                print(
+                    "[SIMULADOR] Simulación de 'ESP32_FISICO_UNT' DESACTIVADA para permitir conexión de hardware físico real.",
+                    flush=True,
+                )
+                continue
+            nodes_to_run.append(node_cfg)
 
     threads = []
     for node_cfg in nodes_to_run:

@@ -82,6 +82,7 @@ services:
       - BROKER_HOST=emqx_broker
       - BROKER_PORT=1883
       - DB_HOST=mysql_server
+      - DB_PORT=3306
       - DB_USER=emqx_user
       - DB_PASSWORD=emqx_pass
       - DB_NAME=emqx_db
@@ -89,6 +90,7 @@ services:
       - MQTT_PASS_NODES=${MQTT_PASS_NODES}
       - MQTT_USER_BACKEND=${MQTT_USER_BACKEND:-backend_rules}
       - MQTT_PASS_BACKEND=${MQTT_PASS_BACKEND}
+      - ENABLE_VIRTUAL_NODES=${ENABLE_VIRTUAL_NODES:-true}
       - SIMULATE_PHYSICAL_NODE=${SIMULATE_PHYSICAL_NODE:-false}  # True para simular nodo fisico si no hay hardware; False para conectar ESP32 real
       - BACKEND_CLOCK_SYNC_STATUS=${BACKEND_CLOCK_SYNC_STATUS:-UNVERIFIED}
       - BACKEND_CLOCK_EVIDENCE=${BACKEND_CLOCK_EVIDENCE:-}
