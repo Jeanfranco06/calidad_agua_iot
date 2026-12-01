@@ -2,7 +2,7 @@
 
 Guía operativa para separar **TurbiSense** en tres equipos Windows conectados a la misma red Wi-Fi/LAN privada, manteniendo la opción de volver al despliegue local en una sola laptop sin perder datos.
 
-## Arquitectura y asignación de puertos
+## Arquitectura, cuentas MySQL y asignación de puertos
 
 | Rol | Equipo | Servicio(s) | Puerto anfitrión → contenedor | Alcance en LAN |
 | --- | --- | --- | --- | --- |
@@ -10,6 +10,16 @@ Guía operativa para separar **TurbiSense** en tres equipos Windows conectados a
 | **A** | Laptop broker MQTT | EMQX 5.8 (`emqx_broker`) | `1883 → 1883` (MQTT TCP)<br>`8084 → 8083` (MQTT WebSocket)<br>`18084 → 18083` (Consola/API local) | `1883` y `8084` desde LAN (ESP32, C, navegador) |
 | **C** | Laptop aplicación | Backend Python (`iot_virtual_nodes`) + Panel web (`water_mobile_app`) | `8086 → 80` (Panel HTTP) | `8086` en LAN; conecta hacia `IP_A` (`1883`/`8084`) e `IP_B` (`3307`) |
 | **Cliente** | ESP32 DevKit V1 | Firmware TS-300B + DS18B20 | Conecta a `IP_A:1883` | Mismo montaje y cableado |
+
+### Aprovisionamiento y separación de cuentas MySQL en B
+
+Todas las cuentas de base de datos se aprovisionan **exclusivamente en la Laptop B** (nunca desde A mediante `docker exec`):
+
+| Cuenta MySQL | Quién la aprovisiona en B | Quién la utiliza | Permisos efectivos |
+| --- | --- | --- | --- |
+| `emqx_ro_user` | `deploy/auth/provision_auth_db.ps1` (invocado por `deploy/lan/start-b-mysql.ps1`) | **EMQX en Laptop A** | **Solo `SELECT`** sobre `emqx_db.mqtt_user` y `emqx_db.mqtt_acl` (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `CREATE` revocados; sin acceso a `telemetria`, `dispositivos` ni `bitacora_ordenes_mqtt`). |
+| `emqx_user` | Entrypoint oficial de `mysql:8.0` en `docker-compose.yml` (`MYSQL_USER` / `MYSQL_DATABASE`) | **Backend Python en Laptop C** | Acceso de lectura/escritura sobre `emqx_db.*` para consultar esquema (`information_schema.COLUMNS`) y persistir en `dispositivos`, `telemetria` y `bitacora_ordenes_mqtt`. |
+| Identidades MQTT (`esp32_nodes`, `backend_rules`, `mobile_monitor`) | `deploy/auth/provision_auth_db.ps1` dentro de `emqx_db.mqtt_user` y `emqx_db.mqtt_acl` | **ESP32 / Backend C / Panel web y APK** | Hashes SHA-256 con sal individual y reglas ACL por tópico (`deploy/auth/02_permissions_data.sql`). |
 
 > **Seguridad:** no uses `docker compose down -v`, no publiques credenciales reales ni expongas el puerto `3307` de MySQL fuera de `IP_A` e `IP_C` ni a Internet.
 
@@ -37,14 +47,14 @@ En **B** (donde ya existe el repositorio y el volumen `mysql_data`), conservar `
 
 ### Paso 1 — Laptop B (MySQL existente)
 
-1. **Detener el backend anterior y verificar identidad antes de migrar:**
+1. **Detener el backend y servicios no requeridos en B, comprobar identidad del volumen y aprovisionar cuentas:**
    ```powershell
-   docker compose stop virtual_nodes emqx mobile_app
+   docker compose stop virtual_nodes emqx mobile_app phpmyadmin
    ```
    ```powershell
    pwsh -File .\deploy\lan\start-b-mysql.ps1
    ```
-   *(El script reutiliza el proyecto Compose raíz `docker-compose.yml`, comprueba la existencia del volumen `calidad_agua_iot_mysql_data`, muestra `SHOW TABLES`, conteos y fechas de `telemetria` y sincroniza `emqx_ro_user` y los usuarios MQTT con `provision_auth_db.ps1`).*
+   *(El script reutiliza el proyecto Compose raíz `docker-compose.yml`, comprueba `calidad_agua_iot_mysql_data`, muestra `SHOW TABLES`, conteos y fechas de `telemetria`, y ejecuta `deploy/auth/provision_auth_db.ps1` para crear/sincronizar `emqx_ro_user`, `mqtt_user` y `mqtt_acl` conservando el `.env` local).*
    Comando equivalente directo de arranque solo de MySQL en el mismo proyecto Compose:
    ```powershell
    docker compose up -d mysql
@@ -61,7 +71,7 @@ En **B** (donde ya existe el repositorio y el volumen `mysql_data`), conservar `
    ```powershell
    pwsh -File .\scripts\backup_and_verify_emqx_db.ps1 -Mode Verify -SnapshotFile .\backups\<ARCHIVO_BASELINE>.json
    ```
-   *(Ver detalles de recuperación ante fallos en [RESPALDO_Y_RECUPERACION_BD.md](RESPALDO_Y_RECUPERACION_BD.md)).*
+   *(Ver alcance exacto de campos históricos cubiertos y procedimiento de recuperación en [RESPALDO_Y_RECUPERACION_BD.md](RESPALDO_Y_RECUPERACION_BD.md)).*
 
 3. **Restringir firewall LAN de MySQL únicamente a `IP_A` e `IP_C`** *(PowerShell como Administrador)*:
    ```powershell
@@ -72,7 +82,7 @@ En **B** (donde ya existe el repositorio y el volumen `mysql_data`), conservar `
    pwsh -File .\deploy\lan\open_firewall_lan.ps1 -Role B
    ```
 
-4. **Compartir por canal privado** hacia A y C las claves generadas en el `.env` de B: `EMQX_RO_DB_PASS` (para A), `MQTT_PASS_NODES` y `MQTT_PASS_BACKEND` (para C), y `MQTT_PASS_MOBILE` (para abrir el panel/APK).
+4. **Compartir por canal privado** hacia A y C las claves del `.env` de B: `EMQX_RO_DB_PASS` (para A), `MQTT_PASS_NODES` y `MQTT_PASS_BACKEND` (para C), y `MQTT_PASS_MOBILE` (para abrir el panel/APK o correr pruebas).
 
 ---
 
@@ -93,7 +103,7 @@ En **B** (donde ya existe el repositorio y el volumen `mysql_data`), conservar `
    ```powershell
    pwsh -File .\deploy\lan\start-a-emqx.ps1
    ```
-   *(El script ejecuta `docker compose -f deploy/lan/docker-compose.a.yml --env-file deploy/lan/.env.a up -d` y parametriza `deploy/auth/configure_emqx_auth.ps1` hacia `<IP_B>:3307` sin requerir `docker exec` sobre B).*
+   *(El script ejecuta `docker compose -f deploy/lan/docker-compose.a.yml --env-file deploy/lan/.env.a up -d`, valida TCP a `<IP_B>:3307`, crea una cuenta administrativa temporal en su propio `emqx_broker` y ejecuta `deploy/auth/configure_emqx_auth.ps1 -EnvFile .\deploy\lan\.env.a` sin requerir `docker exec` sobre B ni depender de `admin/public` si el volumen `emqx_data` ya existía).*
 
 ---
 
@@ -153,6 +163,37 @@ En **B** (donde ya existe el repositorio y el volumen `mysql_data`), conservar `
      2. Logs del backend en C (`[TELEMETRÍA PERSISTIDA] ... event_id=...`).
      3. Consulta SQL en B (`SELECT event_id, id_dispositivo, procedencia, temperatura, temperatura_raw, captured_at_utc, received_at_utc, inserted_at_utc, latency_comparable FROM v_trazabilidad_eventos LIMIT 10;`).
    - Guardar **una captura por laptop** (`A`, `B` y `C`) donde se distinga `ipconfig` + `docker compose ps`, más la captura del panel web mostrando la lectura y los logs/SQL del `event_id`.
+
+---
+
+## Comprobación de los cuatro controles de seguridad (Rúbrica)
+
+> **Estado actual:** los ensayos de esquema/migración y panel en modo LAN se validaron de forma aislada en una sola PC; **ninguno de los cuatro controles S1–S4 ha sido ejecutado aún sobre el despliegue real de las tres laptops**. Todas las capturas y logs deben **omitir contraseñas** (usar variables de entorno temporales o tachar secretos antes de archivar).
+
+| Control | Procedimiento de verificación (con cuentas autorizadas de prueba) | Resultado esperado | Evidencia a recopilar | Estado actual |
+| --- | --- | --- | --- | --- |
+| **S1. Autenticación MQTT** | Desde C (o cliente autorizado) contra `<IP_A>:1883` / `ws://<IP_A>:8084/mqtt`: 1) conectar con `mobile_monitor` y clave válida; 2) intentar conectar con contraseña incorrecta y con usuario inexistente (`paho-mqtt` o panel web). | 1) Conexión válida aceptada (`CONNACK rc=0`); 2) credencial incorrecta y usuario inexistente rechazados (`CONNACK rc=4` o `rc=5`). | Salida de ambos intentos (sin clave impresa) + log de EMQX en A (`docker compose -f deploy/lan/docker-compose.a.yml logs --tail 60 emqx`). | **Pendiente en 3 laptops** |
+| **S2. Autorización por tópico (ACL)** | Con `mobile_monitor` autenticado en A (`$env:BROKER_HOST='<IP_A>'; $env:MQTT_PASS_MOBILE='<CLAVE>'`), ejecutar `python .\scripts\check_mqtt.py`: valida `SUBSCRIBE` permitido en `cistern/+/telemetry`, `SUBSCRIBE` restringido en `cistern/unauthorized/#` y `PUBLISH` denegado en tópico de sonda observado por otro suscriptor `mobile_monitor` autorizado. | Suscripción permitida con `SUBACK QoS < 128`; suscripción fuera de ACL rechazada (`SUBACK >= 128`); publicación no autorizada no recibida por el suscriptor autorizado y registrada como `deny` en EMQX. | Salida completa de `scripts/check_mqtt.py`, estado del suscriptor autorizado y registro/métricas de autorización en EMQX en A. | **Pendiente en 3 laptops** |
+| **S3. Denegación por defecto** | Verificar en A `no_match: deny` y fuente `file` deshabilitada (`configure_emqx_auth.ps1 -StatusOnly` o salida de `start-a-emqx.ps1`), y con `mobile_monitor` o `esp32_nodes` autenticado intentar `SUBSCRIBE` y `PUBLISH` sobre un tópico sin regla en `mqtt_acl` (ej. `sistema/prueba_sin_acl/estado`). | Al no aplicar ninguna regla explícita, la política global `no_match = deny` rechaza la suscripción (`SUBACK 0x80` / `128`) y bloquea la publicación sin autorización implícita. | Salida de estado de autorización de EMQX (`no_match: deny`, `file: enable=False`) + decisión de denegación en log de EMQX y respuesta del cliente. | **Pendiente en 3 laptops** |
+| **S4. Privilegios mínimos en MySQL** | En Laptop B ejecutar: `docker exec mysql_server mysql -uroot -prootpass -e "SHOW GRANTS FOR 'emqx_ro_user'@'%'; SHOW GRANTS FOR 'emqx_user'@'%';"` y verificar que `emqx_ro_user` permite `SELECT` en `mqtt_user`/`mqtt_acl` y falla con `ERROR 1142` al intentar `SELECT` en `telemetria` o `INSERT` en `mqtt_acl` (validado también por el paso `[4/4]` de `provision_auth_db.ps1`). | `SHOW GRANTS` de `emqx_ro_user` muestra únicamente `SELECT` en `emqx_db.mqtt_user` y `emqx_db.mqtt_acl`; `emqx_user` aparece separado con permisos en `emqx_db.*`; lectura de `telemetria` y escritura en `mqtt_acl` con `emqx_ro_user` devuelven `ERROR 1142`. | Salida de `SHOW GRANTS` para ambas cuentas + salida de `[4/4]` de `provision_auth_db.ps1` (sin exponer contraseñas). | **Pendiente en 3 laptops** *(verificado previamente en despliegue local monolítico)* |
+
+**Evidencia adicional recomendada de firewall en B (cuando se ejecute en el entorno real):**
+```powershell
+Get-NetFirewallRule -DisplayName 'TurbiSense MySQL LAN (Solo A y C)' | Get-NetFirewallAddressFilter
+Get-NetFirewallRule -DisplayName 'TurbiSense MySQL LAN (Solo A y C)' | Get-NetFirewallPortFilter
+```
+
+### Plantilla de registro para ejecutar S1–S4
+
+Completar una entrada por caso al ejecutar las pruebas en las tres laptops (sin incluir contraseñas):
+
+| Caso | Fecha y hora | Versión (SHA) | Resultado observado | Captura / archivo de log |
+| --- | --- | --- | --- | --- |
+| `S1` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` |
+| `S2` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` |
+| `S3` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` |
+| `S4` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` |
+| `Firewall B` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` | `PENDIENTE` |
 
 ---
 
