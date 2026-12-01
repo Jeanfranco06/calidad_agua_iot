@@ -12,6 +12,7 @@ Protecciones de aislamiento:
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import unittest
 
@@ -179,17 +180,42 @@ class TestMySQLIncrementalMigration(unittest.TestCase):
 
         cur = self.conn.cursor()
         try:
-            # 1. Esquema inicial + datos históricos previos dentro de emqx_db_mig_test
+            # 1. Esquema inicial + dispositivo personalizado + datos históricos previos dentro de emqx_db_mig_test
             execute_sql_script(self.conn, s01, TEST_DB)
             cur.execute("SELECT DATABASE();")
             self.assertEqual(cur.fetchone()[0], TEST_DB)
             cur.execute("SET time_zone = '-05:00';")
+            cur.execute(
+                """UPDATE dispositivos
+                   SET nombre_identificador = 'Sensor Personalizado Lab 2',
+                       ubicacion = 'Cisterna Laboratorio 2',
+                       estado_operativo = 'MANTENIMIENTO'
+                   WHERE id_dispositivo = 'ESP32_FISICO_UNT';"""
+            )
             cur.execute(
                 """INSERT INTO telemetria (id_dispositivo, temperatura, turbidez_ntu, voltaje_sensor, estado_alerta)
                    VALUES ('ESP32_V1_BLOQUE_A', 21.40, 1.85, 3.010, 'NORMAL'),
                           ('ESP32_FISICO_UNT', 22.10, 2.10, 2.980, 'NORMAL');"""
             )
             self.conn.commit()
+
+            # 1B. Si aún faltan columnas de trazabilidad, el proceso simulator.py debe abortar con código != 0
+            env_sub = dict(os.environ)
+            env_sub["DB_HOST"] = MYSQL_HOST
+            env_sub["DB_PORT"] = str(MYSQL_PORT)
+            env_sub["DB_NAME"] = TEST_DB
+            env_sub["DB_USER"] = TEST_USER
+            env_sub["DB_PASSWORD"] = TEST_USER_PASS
+            gate_proc = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "virtual_simulator/simulator.py")],
+                env=env_sub,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertNotEqual(gate_proc.returncode, 0, "simulator.py debio fallar si faltan columnas de trazabilidad")
+            self.assertIn("FATAL ESQUEMA", gate_proc.stderr)
 
             # 2. Aplicar 02_esp32.sql y 03_trazabilidad.sql dos veces (idempotencia)
             execute_sql_script(self.conn, s02, TEST_DB)
@@ -199,6 +225,21 @@ class TestMySQLIncrementalMigration(unittest.TestCase):
 
             cur.execute("SELECT DATABASE();")
             self.assertEqual(cur.fetchone()[0], TEST_DB)
+
+            # Verificar que el dispositivo previamente personalizado conserva nombre, ubicación, tipo y estado
+            cur.execute(
+                """SELECT nombre_identificador, ubicacion, tipo_nodo, estado_operativo
+                   FROM dispositivos WHERE id_dispositivo = 'ESP32_FISICO_UNT';"""
+            )
+            dev_row = cur.fetchone()
+            self.assertEqual(dev_row[0], "Sensor Personalizado Lab 2")
+            self.assertEqual(dev_row[1], "Cisterna Laboratorio 2")
+            self.assertEqual(dev_row[2], "FISICO_REAL")
+            self.assertEqual(dev_row[3], "MANTENIMIENTO")
+
+            # Verificar que un nodo físico nuevo sí se inserta si no existía
+            cur.execute("SELECT COUNT(*) FROM dispositivos WHERE id_dispositivo = 'ESP32_FISICO_HOGAR';")
+            self.assertEqual(cur.fetchone()[0], 1)
 
             # Verificar preservación íntegra de filas históricas
             cur.execute(

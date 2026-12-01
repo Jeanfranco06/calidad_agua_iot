@@ -15,8 +15,9 @@ import {
 import {SafeAreaProvider, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {connectMqtt, LinkStatus, MqttLiteHandle} from './src/mqttLite';
 import {
+  applyTelemetryEvent,
+  NodeData,
   parseTelemetryPayload,
-  Provenance,
   provenanceLabel,
 } from './src/telemetryParser';
 import {Palette, resolvePalette, ThemeMode} from './src/theme';
@@ -24,45 +25,6 @@ import {Palette, resolvePalette, ThemeMode} from './src/theme';
 // ============================================================================
 // Modelo de datos
 // ============================================================================
-interface Reading {
-  adc: number;
-  volt: number | null;
-  temp: number | null;
-  deltaSec: number | null;
-  at: number;
-}
-
-interface NodeData {
-  id: string;
-  location: string;
-  provenance: Provenance;
-  physical: boolean;
-  adc: number;
-  adcDerived: boolean;
-  voltage: number | null;
-  sensorVoltage: number | null;
-  temperature: number | null;
-  tempRaw: number | null;
-  tempValid: boolean;
-  health: string;
-  bootId: string | null;
-  sequence: number | null;
-  eventId: string | null;
-  syncStatus: string;
-  ntpSynced: boolean | null;
-  capturedAtUtc: string | null;
-  trend: number;
-  minAdc: number;
-  maxAdc: number;
-  packetCount: number;
-  gapsDetected: number;
-  lastDeltaSec: number | null;
-  avgDeltaSec: number | null;
-  lastSeen: number;
-  history: Reading[];
-  raw: unknown;
-}
-
 interface LogLine {
   id: number;
   time: string;
@@ -286,10 +248,12 @@ function Main() {
   const [mix, setMix] = useState<number[]>([]);
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [total, setTotal] = useState(0);
+  const [receivedTotal, setReceivedTotal] = useState(0);
   const [totalGaps, setTotalGaps] = useState(0);
   const [rate, setRate] = useState(0);
 
   const handle = useRef<MqttLiteHandle | null>(null);
+  const nodesRef = useRef<Record<string, NodeData>>({});
   const counter = useRef(0);
   const logId = useRef(0);
 
@@ -315,130 +279,57 @@ function Main() {
       const parsed = parseTelemetryPayload(topic, payload);
       if (!parsed) return;
       const now = Date.now();
-      const {
-        id,
-        location,
-        provenance,
-        physical,
-        adc,
-        adcDerived,
-        voltage: volt,
-        sensorVoltage: sensorVolt,
-        temperature: temp,
-        tempRaw,
-        tempValid,
-        health,
-        bootId,
-        sequence,
-        eventId,
-        syncStatus,
-        ntpSynced,
-        capturedAtUtc,
-        raw,
-      } = parsed;
 
+      const result = applyTelemetryEvent(nodesRef.current, parsed, now);
+      nodesRef.current = result.nextNodes;
+      setNodes(result.nextNodes);
+      setReceivedTotal(v => v + 1);
+
+      if (!result.accepted) {
+        if (result.reason === 'duplicate') {
+          log(
+            `Evento duplicado omitido en ${parsed.id} (${parsed.eventId ?? 'sin event_id'})`,
+            'warn',
+          );
+        } else if (result.reason === 'out_of_order') {
+          log(
+            `Secuencia tardía anterior omitida en ${parsed.id} (${parsed.eventId ?? 'sin event_id'})`,
+            'warn',
+          );
+        } else if (result.reason === 'stale_boot') {
+          log(
+            `Mensaje retrasado de arranque anterior omitido en ${parsed.id} (${parsed.eventId ?? 'sin event_id'})`,
+            'warn',
+          );
+        }
+        return;
+      }
+
+      // Solo eventos únicos aceptados en orden actualizan muestras, tasa y serie agregada.
       counter.current += 1;
       setTotal(v => v + 1);
-      setMix(prev => [...prev, adc].slice(-36));
+      setMix(prev => [...prev, parsed.adc].slice(-36));
 
-      setNodes(prev => {
-        const old = prev[id];
-        const rebooted = Boolean(old && bootId && old.bootId && bootId !== old.bootId);
-        const isDuplicate = Boolean(
-          old && bootId && old.bootId === bootId && sequence !== null && old.sequence === sequence,
+      if (result.rebooted) {
+        log(`Reinicio detectado en ${parsed.id} (boot_id ${parsed.bootId})`, 'warn');
+      }
+      if (result.missedInGap > 0) {
+        setTotalGaps(g => g + result.missedInGap);
+        log(
+          `Salto de continuidad en ${parsed.id}: ${
+            result.deltaSec !== null ? `${result.deltaSec.toFixed(1)} s ` : ''
+          }(~${result.missedInGap} evento${result.missedInGap > 1 ? 's' : ''} ausente${
+            result.missedInGap > 1 ? 's' : ''
+          })`,
+          'warn',
         );
-        if (isDuplicate) {
-          log(`Evento duplicado omitido en ${id} (${eventId ?? 'sin event_id'})`, 'warn');
-          return prev;
-        }
-
-        let deltaSec: number | null = null;
-        let avgDelta = old?.avgDeltaSec ?? null;
-        let missedInGap = 0;
-
-        if (old) {
-          deltaSec = Math.max(0.1, Number(((now - old.lastSeen) / 1000).toFixed(1)));
-          const expected = old.avgDeltaSec ?? (physical ? 4.5 : 3.5);
-          if (
-            !rebooted &&
-            bootId &&
-            old.bootId === bootId &&
-            sequence !== null &&
-            old.sequence !== null
-          ) {
-            if (sequence > old.sequence + 1) {
-              missedInGap = sequence - old.sequence - 1;
-            }
-          } else if (!rebooted && deltaSec > Math.max(10, expected * 2.2)) {
-            missedInGap = Math.max(1, Math.round(deltaSec / expected) - 1);
-          } else if (!rebooted && deltaSec >= 0.8 && deltaSec <= 12) {
-            avgDelta = old.avgDeltaSec
-              ? Number((0.7 * old.avgDeltaSec + 0.3 * deltaSec).toFixed(1))
-              : deltaSec;
-          }
-        }
-
-        if (rebooted) {
-          log(`Reinicio detectado en ${id} (boot_id ${bootId})`, 'warn');
-        }
-        if (missedInGap > 0) {
-          setTotalGaps(g => g + missedInGap);
-          log(
-            `Salto de continuidad en ${id}: ${deltaSec?.toFixed(1)} s (~${missedInGap} evento${
-              missedInGap > 1 ? 's' : ''
-            } ausente${missedInGap > 1 ? 's' : ''})`,
-            'warn',
-          );
-        }
-        if (tempRaw !== null && !tempValid) {
-          log(
-            `Temperatura inválida conservada en ${id}: ${tempRaw.toFixed(2)} °C crudo`,
-            'warn',
-          );
-        }
-
-        const history = [
-          ...(old?.history ?? []),
-          {adc, volt, temp, deltaSec, at: now},
-        ].slice(-30);
-        const trend = old ? old.trend + 0.3 * (adc - old.trend) : adc;
-        const minAdc = old ? Math.min(old.minAdc, adc) : adc;
-        const maxAdc = old ? Math.max(old.maxAdc, adc) : adc;
-
-        return {
-          ...prev,
-          [id]: {
-            id,
-            location,
-            provenance,
-            physical,
-            adc,
-            adcDerived,
-            voltage: volt,
-            sensorVoltage: sensorVolt,
-            temperature: temp,
-            tempRaw,
-            tempValid,
-            health,
-            bootId,
-            sequence,
-            eventId,
-            syncStatus,
-            ntpSynced,
-            capturedAtUtc,
-            trend,
-            minAdc,
-            maxAdc,
-            packetCount: (old?.packetCount ?? 0) + 1,
-            gapsDetected: (old?.gapsDetected ?? 0) + missedInGap,
-            lastDeltaSec: deltaSec,
-            avgDeltaSec: avgDelta,
-            lastSeen: now,
-            history,
-            raw,
-          },
-        };
-      });
+      }
+      if (parsed.tempRaw !== null && !parsed.tempValid) {
+        log(
+          `Temperatura inválida conservada en ${parsed.id}: ${parsed.tempRaw.toFixed(2)} °C crudo`,
+          'warn',
+        );
+      }
     },
     [log],
   );
@@ -692,7 +583,9 @@ function Main() {
           <Text style={s.metric}>
             {avg?.deltaSec != null ? `${avg.deltaSec.toFixed(1)} s` : rate > 0 ? `${rate}/s` : '—'}
           </Text>
-          <Text style={s.small}>{total} muestras en esta sesión</Text>
+          <Text style={s.small}>
+            {total} aceptadas · {receivedTotal} recibidas
+          </Text>
         </View>
       </View>
 
@@ -752,8 +645,8 @@ function Main() {
         <View style={s.divider} />
 
         <View style={s.kv}>
-          <Text style={s.kvKey}>Muestras recibidas en la APK</Text>
-          <Text style={s.kvVal}>{total}</Text>
+          <Text style={s.kvKey}>Muestras aceptadas / Mensajes recibidos</Text>
+          <Text style={s.kvVal}>{total} / {receivedTotal}</Text>
         </View>
         <View style={s.kv}>
           <Text style={s.kvKey}>Saltos temporales detectados (Δt &gt; 2.2×)</Text>
@@ -868,7 +761,7 @@ function Main() {
                 {fresh.label}
               </Text>
               <Text style={s.small}>
-                {n.packetCount} muestras · {n.gapsDetected === 0 ? 'sin saltos' : `${n.gapsDetected} saltos`}
+                {n.packetCount} aceptadas ({n.receivedCount} recib.) · {n.gapsDetected === 0 ? 'sin saltos' : `${n.gapsDetected} saltos`}
               </Text>
             </View>
             <Text style={[s.small, {marginTop: 4, color: hw.ok ? tone(d.tone) : p.bad}]}>
@@ -1160,9 +1053,9 @@ function Main() {
                 </Text>
               </View>
               <View style={s.kv}>
-                <Text style={s.kvKey}>Muestras recibidas / Saltos Δt</Text>
+                <Text style={s.kvKey}>Muestras aceptadas / Recibidas / Saltos</Text>
                 <Text style={s.kvVal}>
-                  {selectedNode.packetCount} recibidas · {selectedNode.gapsDetected} saltos
+                  {selectedNode.packetCount} aceptadas ({selectedNode.receivedCount} recib.) · {selectedNode.gapsDetected} saltos
                 </Text>
               </View>
               <View style={s.kv}>

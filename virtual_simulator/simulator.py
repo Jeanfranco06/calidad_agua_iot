@@ -3,6 +3,7 @@ import json
 import math
 import os
 import random
+import sys
 from threading import Thread
 import time
 import uuid
@@ -59,6 +60,7 @@ REQUIRED_TELEMETRIA_COLUMNS = (
     "captured_at_utc",
     "captured_epoch_ms",
     "clock_sync_status",
+    "ntp_sync_age_ms",
     "clock_offset_ms",
     "received_at_utc",
     "received_epoch_ms",
@@ -79,7 +81,7 @@ SQL_INSERT_TRACEABLE = """INSERT INTO telemetria (
     turbidez_ntu, turbidez_estimada, voltaje_sensor, estado_alerta,
     adc_raw, turbidez_calibrada, procedencia,
     event_id, boot_id, event_seq, uptime_ms,
-    captured_at_utc, captured_epoch_ms, clock_sync_status, clock_offset_ms,
+    captured_at_utc, captured_epoch_ms, clock_sync_status, ntp_sync_age_ms, clock_offset_ms,
     received_at_utc, received_epoch_ms,
     inserted_at_utc, inserted_epoch_ms, time_zone_ref,
     latency_ms, latency_comparable, receiver_clock_sync_status, receiver_clock_evidence, latency_status,
@@ -89,7 +91,7 @@ SQL_INSERT_TRACEABLE = """INSERT INTO telemetria (
     %s, %s, %s, %s,
     %s, %s, %s,
     %s, %s, %s, %s,
-    %s, %s, %s, %s,
+    %s, %s, %s, %s, %s,
     %s, %s,
     UTC_TIMESTAMP(3), TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC_TIMESTAMP(3)) DIV 1000, 'UTC',
     %s, %s, %s, %s, %s,
@@ -311,7 +313,14 @@ def parse_timestamps_and_sync(
     sync_raw = str(raw_payload.get("clock_sync_status") or "").strip().upper()
     ts_synced_flag = raw_payload.get("timestamp_synced")
 
-    if sync_raw in ("NTP_SYNCED", "HOST_SYNCED", "UNSYNCED", "LEGACY_UNKNOWN"):
+    if sync_raw in (
+        "NTP_SYNCED",
+        "NTP_STALE",
+        "PLAUSIBLE_UNCONFIRMED",
+        "HOST_SYNCED",
+        "UNSYNCED",
+        "LEGACY_UNKNOWN",
+    ):
         clock_sync_status = sync_raw
     elif ts_synced_flag is True:
         clock_sync_status = "NTP_SYNCED"
@@ -320,11 +329,12 @@ def parse_timestamps_and_sync(
     else:
         clock_sync_status = "LEGACY_UNKNOWN"
 
+    ntp_sync_age_ms = _nonneg_int(raw_payload.get("ntp_sync_age_ms"))
     offset_num = _finite_number(raw_payload.get("clock_offset_ms"))
     clock_offset_ms = int(round(offset_num)) if offset_num is not None else None
 
     captured_epoch_ms = None
-    if clock_sync_status in ("NTP_SYNCED", "HOST_SYNCED"):
+    if clock_sync_status in ("NTP_SYNCED", "NTP_STALE", "HOST_SYNCED"):
         cap_ms = _finite_number(raw_payload.get("captured_at_utc_ms"))
         if cap_ms is not None and cap_ms >= MIN_VALID_EPOCH_MS:
             captured_epoch_ms = int(round(cap_ms))
@@ -347,14 +357,15 @@ def parse_timestamps_and_sync(
     recv_status, recv_evidence = get_receiver_clock_policy(
         receiver_clock_status, receiver_clock_evidence
     )
+    sender_fresh = clock_sync_status in ("NTP_SYNCED", "HOST_SYNCED")
     receiver_comparable = (
-        (recv_status == "VERIFIED_NTP" and clock_sync_status in ("NTP_SYNCED", "HOST_SYNCED"))
+        (recv_status == "VERIFIED_NTP" and sender_fresh)
         or (recv_status == "VERIFIED_HOST_SHARED" and clock_sync_status == "HOST_SYNCED")
     )
 
     latency_comparable = 0
     latency_ms = None
-    if clock_sync_status not in ("NTP_SYNCED", "HOST_SYNCED") or captured_epoch_ms is None:
+    if not sender_fresh or captured_epoch_ms is None:
         latency_status = "EMISOR_NO_SINCRONIZADO"
     elif not receiver_comparable:
         latency_status = "SIN_EVIDENCIA_RECEPTOR"
@@ -374,6 +385,7 @@ def parse_timestamps_and_sync(
         "captured_at_utc": captured_at_utc,
         "captured_epoch_ms": captured_epoch_ms,
         "clock_sync_status": clock_sync_status,
+        "ntp_sync_age_ms": ntp_sync_age_ms,
         "clock_offset_ms": clock_offset_ms,
         "received_at_utc": received_at_utc,
         "received_epoch_ms": int(received_epoch_ms),
@@ -517,6 +529,7 @@ def build_insert_params(record: dict) -> tuple:
         record["captured_at_utc"],
         record["captured_epoch_ms"],
         record["clock_sync_status"],
+        record["ntp_sync_age_ms"],
         record["clock_offset_ms"],
         record["received_at_utc"],
         record["received_epoch_ms"],
@@ -538,6 +551,18 @@ def verify_traceability_schema(db_cursor) -> list:
     )
     existing = {row[0] for row in db_cursor.fetchall()}
     return [col for col in REQUIRED_TELEMETRIA_COLUMNS if col not in existing]
+
+
+def validate_schema_or_fail(db_cursor) -> None:
+    missing_cols = verify_traceability_schema(db_cursor)
+    if missing_cols:
+        msg = (
+            f"[FATAL ESQUEMA] Faltan columnas obligatorias de trazabilidad en emqx_db.telemetria: {missing_cols}. "
+            "Se detiene el arranque para evitar procesamiento incompleto. "
+            "Aplique database/02_esp32.sql y database/03_trazabilidad.sql."
+        )
+        print(msg, file=sys.stderr, flush=True)
+        raise RuntimeError(msg)
 
 
 def ensure_device_catalog(db_cursor, record: dict) -> None:
@@ -777,15 +802,8 @@ def run_backend_rules():
     db_conn = get_db_connection()
     db_cursor = db_conn.cursor()
 
-    missing_cols = verify_traceability_schema(db_cursor)
-    if missing_cols:
-        print(
-            f"[ESQUEMA ERROR] Faltan columnas de trazabilidad en emqx_db.telemetria: {missing_cols}. "
-            "Aplique database/02_esp32.sql y database/03_trazabilidad.sql antes de operar.",
-            flush=True,
-        )
-    else:
-        print("[ESQUEMA OK] Columnas de trazabilidad U3 verificadas en emqx_db.telemetria.", flush=True)
+    validate_schema_or_fail(db_cursor)
+    print("[ESQUEMA OK] Columnas de trazabilidad U3 verificadas en emqx_db.telemetria.", flush=True)
 
     recv_status, recv_evidence = get_receiver_clock_policy()
     print(
@@ -913,6 +931,20 @@ def run_backend_rules():
 
 if __name__ == "__main__":
     print("Iniciando contenedor de virtualización y backend de IoT...", flush=True)
+
+    # Compuerta obligatoria previa al arranque de simuladores y suscriptor MQTT:
+    # si faltan columnas de trazabilidad, el proceso aborta con código != 0.
+    try:
+        preflight_conn = get_db_connection()
+        preflight_cur = preflight_conn.cursor()
+        try:
+            validate_schema_or_fail(preflight_cur)
+        finally:
+            preflight_cur.close()
+            preflight_conn.close()
+    except Exception as schema_err:
+        print(f"[SALIDA FATAL] {schema_err}", file=sys.stderr, flush=True)
+        raise SystemExit(1)
 
     # Control de simulación del nodo físico:
     # Por defecto FALSE cuando se integra hardware real, evitando colisiones de Client ID en EMQX

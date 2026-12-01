@@ -18,9 +18,10 @@ class FakeDbError(Exception):
 
 
 class FakeCursor:
-    def __init__(self, fail_on_insert_errno=None, fail_on_insert_msg=None):
+    def __init__(self, fail_on_insert_errno=None, fail_on_insert_msg=None, schema_columns=None):
         self.fail_on_insert_errno = fail_on_insert_errno
         self.fail_on_insert_msg = fail_on_insert_msg
+        self.schema_columns = list(schema_columns) if schema_columns is not None else list(simulator.REQUIRED_TELEMETRIA_COLUMNS)
         self.executed = []
 
     def execute(self, sql, params=None):
@@ -28,6 +29,9 @@ class FakeCursor:
         if "INSERT INTO telemetria" in sql and self.fail_on_insert_errno is not None:
             msg = self.fail_on_insert_msg or f"Simulated MySQL error {self.fail_on_insert_errno}"
             raise FakeDbError(msg, self.fail_on_insert_errno)
+
+    def fetchall(self):
+        return [(col,) for col in self.schema_columns]
 
 
 class FakeConn:
@@ -181,6 +185,62 @@ class TestTraceabilityNormalization(unittest.TestCase):
         self.assertEqual(r_unsync["latency_comparable"], 0)
         self.assertIsNone(r_unsync["latency_ms"])
         self.assertEqual(r_unsync["latency_status"], "EMISOR_NO_SINCRONIZADO")
+
+        # Fecha plausible sin callback SNTP confirmado -> no se confía en captura ni latencia
+        plausible_payload = {
+            "device_id": "ESP32_FISICO_UNT",
+            "boot_id": "1111222233334444",
+            "sequence": 4,
+            "origin": "PHYSICAL_REAL",
+            "timestamp": 1796098542,
+            "timestamp_synced": False,
+            "clock_sync_status": "PLAUSIBLE_UNCONFIRMED",
+            "metrics": {"adc_raw": 2133, "pin_voltage_v": 1.72, "temperature_c": 21.5, "temperature_valid": True},
+        }
+        r_plaus = simulator.normalize_telemetry_record(
+            plausible_payload,
+            rx_ms,
+            receiver_clock_status="VERIFIED_NTP",
+            receiver_clock_evidence="chronyc_pool.ntp.org_2026-11-30",
+        )
+        self.assertEqual(r_plaus["clock_sync_status"], "PLAUSIBLE_UNCONFIRMED")
+        self.assertIsNone(r_plaus["captured_at_utc"])
+        self.assertEqual(r_plaus["latency_comparable"], 0)
+        self.assertIsNone(r_plaus["latency_ms"])
+
+        # Sincronización NTP vencida tras desconexión (NTP_STALE): conserva captura y edad, invalida latencia
+        stale_payload = {
+            "device_id": "ESP32_FISICO_UNT",
+            "boot_id": "1111222233334444",
+            "sequence": 5,
+            "origin": "PHYSICAL_REAL",
+            "captured_at_utc_ms": 1796098542125,
+            "timestamp_synced": False,
+            "clock_sync_status": "NTP_STALE",
+            "ntp_sync_age_ms": 3750000,
+            "metrics": {"adc_raw": 2133, "pin_voltage_v": 1.72, "temperature_c": 21.5, "temperature_valid": True},
+        }
+        r_stale = simulator.normalize_telemetry_record(
+            stale_payload,
+            rx_ms,
+            receiver_clock_status="VERIFIED_NTP",
+            receiver_clock_evidence="chronyc_pool.ntp.org_2026-11-30",
+        )
+        self.assertEqual(r_stale["clock_sync_status"], "NTP_STALE")
+        self.assertEqual(r_stale["ntp_sync_age_ms"], 3750000)
+        self.assertEqual(r_stale["captured_at_utc"], "2026-12-01 04:15:42.125")
+        self.assertEqual(r_stale["latency_comparable"], 0)
+        self.assertIsNone(r_stale["latency_ms"])
+        self.assertEqual(r_stale["latency_status"], "EMISOR_NO_SINCRONIZADO")
+
+    def test_schema_validation_blocks_startup_when_columns_missing(self):
+        cur_ok = FakeCursor()
+        simulator.validate_schema_or_fail(cur_ok)
+
+        incomplete = [c for c in simulator.REQUIRED_TELEMETRIA_COLUMNS if c not in ("event_id", "ntp_sync_age_ms")]
+        cur_missing = FakeCursor(schema_columns=incomplete)
+        with self.assertRaises(RuntimeError):
+            simulator.validate_schema_or_fail(cur_missing)
 
     def test_explicit_provenance_and_legacy_unknown_handling(self):
         rx_ms = 1796098542500

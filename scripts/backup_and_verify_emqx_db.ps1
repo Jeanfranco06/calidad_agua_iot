@@ -1,4 +1,4 @@
-﻿# Respaldo previo a migración y verificación reproducible de campos históricos (emqx_db)
+# Respaldo previo a migración y verificación reproducible de campos históricos (emqx_db)
 param(
     [ValidateSet('Backup', 'Verify')]
     [string]$Mode = 'Backup',

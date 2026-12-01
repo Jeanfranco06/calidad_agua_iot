@@ -27,6 +27,7 @@ BEGIN
     DECLARE v_tipo_nodo_type TEXT;
     DECLARE v_temp_nullable VARCHAR(10);
     DECLARE v_proc_type TEXT;
+    DECLARE v_sync_type TEXT;
 
     -- 1. Ampliar dispositivos.tipo_nodo para soportar origen desconocido sin fallar FK
     SELECT COLUMN_TYPE INTO v_tipo_nodo_type
@@ -123,8 +124,38 @@ BEGIN
         SELECT 1 FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'telemetria' AND COLUMN_NAME = 'clock_sync_status'
     ) THEN
-        ALTER TABLE telemetria ADD COLUMN clock_sync_status ENUM('NTP_SYNCED', 'HOST_SYNCED', 'UNSYNCED', 'LEGACY_UNKNOWN') NOT NULL DEFAULT 'LEGACY_UNKNOWN'
+        ALTER TABLE telemetria ADD COLUMN clock_sync_status ENUM(
+            'NTP_SYNCED',
+            'NTP_STALE',
+            'PLAUSIBLE_UNCONFIRMED',
+            'HOST_SYNCED',
+            'UNSYNCED',
+            'LEGACY_UNKNOWN'
+        ) NOT NULL DEFAULT 'LEGACY_UNKNOWN'
             COMMENT 'Estado de sincronizacion horaria del emisor al capturar';
+    ELSE
+        SELECT COLUMN_TYPE INTO v_sync_type
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'telemetria' AND COLUMN_NAME = 'clock_sync_status';
+        IF v_sync_type IS NOT NULL AND LOCATE('NTP_STALE', v_sync_type) = 0 THEN
+            ALTER TABLE telemetria MODIFY COLUMN clock_sync_status ENUM(
+                'NTP_SYNCED',
+                'NTP_STALE',
+                'PLAUSIBLE_UNCONFIRMED',
+                'HOST_SYNCED',
+                'UNSYNCED',
+                'LEGACY_UNKNOWN'
+            ) NOT NULL DEFAULT 'LEGACY_UNKNOWN'
+                COMMENT 'Estado de sincronizacion horaria del emisor al capturar';
+        END IF;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'telemetria' AND COLUMN_NAME = 'ntp_sync_age_ms'
+    ) THEN
+        ALTER TABLE telemetria ADD COLUMN ntp_sync_age_ms BIGINT UNSIGNED NULL
+            COMMENT 'Antiguedad en ms desde la ultima confirmacion SNTP del arranque (NULL si no aplica)';
     END IF;
 
     IF NOT EXISTS (
@@ -360,6 +391,7 @@ SELECT
     t.inserted_epoch_ms,
     t.time_zone_ref,
     t.clock_sync_status,
+    t.ntp_sync_age_ms,
     t.clock_offset_ms,
     t.receiver_clock_sync_status,
     t.receiver_clock_evidence,

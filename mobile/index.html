@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="styles.css?v=3">
   <script defer src="vendor/mqtt.min.js"></script>
-  <script defer src="app.js?v=4"></script>
+  <script defer src="app.js?v=5"></script>
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -63,7 +63,7 @@
             <div class="sensor-metric last"><span>Tendencia suavizada</span><strong id="trendValue">—<small> ADC</small></strong><span class="metric-note">Promedio exponencial · α = 0.3</span></div>
           </article>
         </div>
-        <div class="session-strip reveal" style="--delay:100ms"><div><span class="strip-dot"></span><strong id="sessionNodes">0</strong><span>nodos con datos recientes</span></div><div><strong id="sessionPackets">0</strong><span>muestras recibidas</span></div><div><strong id="sessionDuration">—</strong><span>de conexión activa</span></div><span class="session-note">Solo lecturas de esta sesión</span></div>
+        <div class="session-strip reveal" style="--delay:100ms"><div><span class="strip-dot"></span><strong id="sessionNodes">0</strong><span>nodos con datos recientes</span></div><div><strong id="sessionPackets">0</strong><span>muestras aceptadas</span></div><div><strong id="sessionReceived">0</strong><span>mensajes recibidos</span></div><div><strong id="sessionDuration">—</strong><span>de conexión activa</span></div><span class="session-note">Solo lecturas de esta sesión</span></div>
         <div class="support-grid">
           <section class="recent-section reveal" style="--delay:130ms"><div class="section-heading"><div><p class="eyebrow">Dispositivos</p><h2>Tus nodos</h2></div><button class="text-button" data-go="nodos">Ver todos <svg class="icon"><use href="#i-arrow"/></svg></button></div><div id="recentNodes" class="recent-nodes"><div class="inline-empty">Los dispositivos aparecerán al recibir su primera lectura.</div></div></section>
           <aside class="reading-guide surface reveal" style="--delay:170ms"><span class="guide-icon"><svg class="icon"><use href="#i-drop"/></svg></span><p class="eyebrow">Guía de lectura</p><h2>Apoyo al mantenimiento</h2><p>Los cambios de la señal óptica ayudan a identificar variaciones asociadas a partículas y sedimentos.</p><details><summary>Cómo interpretar la señal <span>+</span></summary><p>Compara la señal con la referencia de tu sensor. El estudio usa aproximadamente 2133 ADC como línea base y 1882 ADC para agua con sedimento. Son referencias experimentales, no umbrales universales.</p><p>La temperatura acompaña el seguimiento. La inspección del recipiente permite decidir si necesita limpieza.</p></details></aside>

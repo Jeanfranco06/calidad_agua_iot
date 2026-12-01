@@ -29,13 +29,15 @@ Este procedimiento valida sobre hardware real **ESP32 DevKit V1 + TS-300B + DS18
    - Observar 5 eventos consecutivos (`seq=1..5`) con un `boot_id` inicial.
    - Presionar el botón **EN / RST** del ESP32 y observar otros 5 eventos (`seq=1..5`) con un **nuevo** `boot_id` distinto.
    - Comprobar en MySQL que no hay colisión ni sobrescritura y existen 10 filas distintas en `v_ultimas_lecturas_fisicas`.
-2. **Marcas temporales UTC, comparabilidad de relojes y diferencias negativas:**
-   - Verificar en el Monitor Serie la transición `UNSYNCED` (si ocurre antes de obtener NTP) -> `NTP_SYNCED` con marca ISO UTC (`...Z`).
+2. **Marcas temporales UTC, confirmación SNTP, vigencia tras desconexión y diferencias negativas:**
+   - Verificar en el Monitor Serie la transición `UNSYNCED` (o `PLAUSIBLE_UNCONFIRMED` si hubiera fecha previa sin callback SNTP en el arranque actual) -> `NTP_SYNCED` tras confirmarse `onSntpTimeSync`.
+   - **Vigencia y comportamiento tras perder conexión:** la confirmación `NTP_SYNCED` tiene vigencia configurable (`NTP_SYNC_MAX_AGE_MS`, por defecto `3600000 ms` = 1 h). Si el ESP32 pierde Wi-Fi o acceso NTP, el reloj local continúa avanzando con el cristal interno pero, al superar `NTP_SYNC_MAX_AGE_MS` sin re-sincronización SNTP confirmada, pasa a `NTP_STALE` (conserva `captured_at_utc` como referencia con `ntp_sync_age_ms`, pero `latency_comparable = 0` y `latency_ms = NULL`).
    - Consultar `v_trazabilidad_eventos` en MySQL y confirmar:
-     - Cuando `clock_sync_status = 'UNSYNCED'`: `captured_at_utc IS NULL`, `latency_comparable = 0`, `latency_ms IS NULL`, `latency_status = 'EMISOR_NO_SINCRONIZADO'`.
+     - Cuando `clock_sync_status` es `'UNSYNCED'` o `'PLAUSIBLE_UNCONFIRMED'`: `captured_at_utc IS NULL`, `latency_comparable = 0`, `latency_ms IS NULL`, `latency_status = 'EMISOR_NO_SINCRONIZADO'`.
+     - Cuando `clock_sync_status = 'NTP_STALE'`: conserva `captured_at_utc` y `ntp_sync_age_ms`, con `latency_comparable = 0` y `latency_ms IS NULL`.
      - Cuando `clock_sync_status = 'NTP_SYNCED'` pero el receptor mantiene `BACKEND_CLOCK_SYNC_STATUS=UNVERIFIED` (por defecto sin evidencia documentada): **se conservan** `captured_at_utc`, `received_at_utc` e `inserted_at_utc` en UTC (ms), pero `latency_comparable = 0`, `latency_ms IS NULL` y `latency_status = 'SIN_EVIDENCIA_RECEPTOR'`.
      - Solo si se verifica y documenta previamente la sincronización del anfitrión receptor (`BACKEND_CLOCK_SYNC_STATUS=VERIFIED_NTP` y `BACKEND_CLOCK_EVIDENCE=<referencia/fecha>`), las diferencias `>= 0` quedan con `latency_comparable = 1` y `latency_status = 'VALIDA'`.
-     - **Tratamiento de diferencias negativas (`received_epoch_ms < captured_epoch_ms`):** se conservan ambos timestamps intactos, no se recorta a `0`, se registra `latency_comparable = 0`, `latency_ms IS NULL` y `latency_status = 'DIFERENCIA_NEGATIVA_DESFASE'` (además de `[RELOJ DESFASE NEGATIVO]` en el log del backend).
+     - **Tratamiento de diferencias negativas (`received_epoch_ms < captured_epoch_ms`):** se conservan ambos timestamps intactos, no se recorta a `0`, se registra `latency_comparable = 0`, `latency_ms = NULL` y `latency_status = 'DIFERENCIA_NEGATIVA_DESFASE'` (además de `[RELOJ DESFASE NEGATIVO]` en el log del backend).
 3. **Temperatura inválida sin reemplazo silencioso por 25 °C:**
    - Desconectar temporalmente la línea de datos del DS18B20 (GPIO 4) durante 2–3 ciclos y volver a conectarla.
    - Confirmar en Monitor Serie y en `v_trazabilidad_eventos` que los eventos desconectados registran `temperatura IS NULL`, `temperatura_raw = -127.00`, `temperatura_valida = 0`, `temperatura_estado = 'INVALIDA_DESCONECTADA'`, y `hardware_health = 'PROBE_DISCONNECTED'` (sin poner el ESP32 en `STANDBY` ni imputar `25.00`).

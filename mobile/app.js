@@ -12,7 +12,7 @@
   const systemTheme = matchMedia('(prefers-color-scheme: dark)');
   const clock = new Intl.DateTimeFormat('es-PE', {timeZone:'America/Lima',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
   let client = null, status = 'idle', scope = 'auto', selectedId = null;
-  let packetCount = 0, connectedSince = null, frame = 0;
+  let acceptedCount = 0, receivedCount = 0, connectedSince = null, frame = 0;
   let currentView = 'resumen', themeMode = 'light', lastErrorAt = 0;
 
   function element(tag, className, text) {
@@ -163,7 +163,8 @@
     $('nodesGrid').replaceChildren();
     $('recentNodes').replaceChildren(element('div','inline-empty','Los dispositivos aparecerán al recibir su primera lectura.'));
     Object.values(series).forEach(history => history.length = 0);
-    packetCount = 0;
+    acceptedCount = 0;
+    receivedCount = 0;
   }
   function disconnect(announce = true) {
     const previous = client;
@@ -271,9 +272,18 @@
   }
   function parseSyncLabel(syncStatus) {
     if (syncStatus === 'NTP_SYNCED') return 'NTP UTC';
+    if (syncStatus === 'NTP_STALE') return 'NTP vencido';
+    if (syncStatus === 'PLAUSIBLE_UNCONFIRMED') return 'Reloj sin confirmar';
     if (syncStatus === 'HOST_SYNCED') return 'Host UTC';
     if (syncStatus === 'UNSYNCED') return 'Sin sincronizar';
     return 'Legado sin marca';
+  }
+  function pushBounded(setObj, value, maxSize) {
+    setObj.add(value);
+    if (setObj.size > maxSize) {
+      const oldest = setObj.values().next().value;
+      setObj.delete(oldest);
+    }
   }
   function receive(topic, payload) {
     let raw;
@@ -298,37 +308,89 @@
     const syncStatus = typeof raw.clock_sync_status === 'string' && raw.clock_sync_status.trim()
       ? raw.clock_sync_status.trim().toUpperCase()
       : (raw.timestamp_synced === true ? 'NTP_SYNCED' : (raw.timestamp_synced === false ? 'UNSYNCED' : 'LEGACY_UNKNOWN'));
+    const capMsRaw = finite(raw.captured_at_utc_ms);
+    const capIsoMs = typeof raw.captured_at_utc === 'string' ? Date.parse(raw.captured_at_utc) : Number.NaN;
+    const capturedAtMs = (syncStatus === 'NTP_SYNCED' || syncStatus === 'HOST_SYNCED')
+      ? (capMsRaw !== null && capMsRaw > 1704067200000 ? Math.round(capMsRaw) : (Number.isFinite(capIsoMs) && capIsoMs > 1704067200000 ? capIsoMs : null))
+      : null;
 
-    const rebooted = Boolean(previous && bootId && previous.bootId && bootId !== previous.bootId);
-    const isDuplicate = Boolean(previous && bootId && previous.bootId === bootId && seq !== null && previous.seq === seq);
-    if (isDuplicate) {
-      log('Evento duplicado omitido en ' + id + ' (' + eventId + ').', 'warn');
-      return;
+    receivedCount++;
+
+    let rebooted = false;
+    let missing = 0;
+    if (previous) {
+      if (bootId && previous.bootId) {
+        if (bootId === previous.bootId) {
+          if (seq !== null) {
+            if (previous.seenSeqs.has(seq)) {
+              previous.receivedCount++;
+              log('Evento duplicado omitido en ' + id + ' (' + (eventId || seq) + ').', 'warn');
+              scheduleRender();
+              return;
+            }
+            if (previous.maxSeq !== null && seq < previous.maxSeq) {
+              previous.receivedCount++;
+              pushBounded(previous.seenSeqs, seq, 256);
+              log('Secuencia tardía anterior omitida en ' + id + ' (' + (eventId || seq) + ').', 'warn');
+              scheduleRender();
+              return;
+            }
+            if (previous.maxSeq !== null && seq > previous.maxSeq + 1) {
+              missing = seq - previous.maxSeq - 1;
+            }
+          }
+        } else {
+          const olderByTime = capturedAtMs !== null && previous.lastCapturedAtMs !== null && capturedAtMs < previous.lastCapturedAtMs - 1000;
+          if (previous.retiredBoots.has(bootId) || olderByTime) {
+            previous.receivedCount++;
+            pushBounded(previous.retiredBoots, bootId, 32);
+            log('Mensaje retrasado de arranque anterior omitido en ' + id + ' (' + (eventId || bootId) + ').', 'warn');
+            scheduleRender();
+            return;
+          }
+          rebooted = true;
+        }
+      } else if (previous.bootId && !bootId && capturedAtMs !== null && previous.lastCapturedAtMs !== null && capturedAtMs < previous.lastCapturedAtMs - 1000) {
+        previous.receivedCount++;
+        log('Mensaje tardío anterior omitido en ' + id + '.', 'warn');
+        scheduleRender();
+        return;
+      }
     }
 
     const delta = previous ? Math.max(.1, (now - previous.lastSeen) / 1000) : null;
     const expected = previous?.averageDelta ?? (physical ? 4.5 : 3.5);
-    let missing = 0;
-    if (!rebooted && previous && bootId && previous.bootId === bootId && seq !== null && previous.seq !== null) {
-      if (seq > previous.seq + 1) missing = seq - previous.seq - 1;
-    } else if (!rebooted && delta !== null && delta > Math.max(10, expected * 2.2)) {
+    if (!rebooted && previous && (!bootId || !previous.bootId) && delta !== null && delta > Math.max(10, expected * 2.2)) {
       missing = Math.max(1, Math.round(delta / expected) - 1);
     }
+
+    const nextBootId = bootId ?? previous?.bootId ?? null;
+    const nextMaxSeq = bootId ? (rebooted ? seq : (seq !== null ? seq : (previous?.maxSeq ?? null))) : (previous?.maxSeq ?? null);
+    const seenSeqs = rebooted
+      ? new Set(seq !== null ? [seq] : [])
+      : new Set(previous?.seenSeqs ?? []);
+    if (seq !== null) pushBounded(seenSeqs, seq, 256);
+    const retiredBoots = new Set(previous?.retiredBoots ?? []);
+    if (rebooted && previous?.bootId) pushBounded(retiredBoots, previous.bootId, 32);
 
     const {temp, tempRaw, tempValid} = parseTemperature(m);
     const sample = {adc, voltage, temp, at:now};
     const node = {
       id, physical, provenance, adc, voltage, temp, tempRaw, tempValid, derived:directAdc === null,
-      bootId, seq, eventId, syncStatus,
+      bootId: nextBootId, seq: nextMaxSeq, maxSeq: nextMaxSeq, seenSeqs, retiredBoots,
+      eventId: eventId ?? previous?.eventId ?? null, syncStatus,
+      lastCapturedAtMs: capturedAtMs ?? previous?.lastCapturedAtMs ?? null,
       location:String(raw.location || id).replaceAll('_',' ').slice(0,160),
       health:String(raw.hardware_health || 'UNKNOWN').slice(0,100),
       trend:previous ? previous.trend + .3 * (adc - previous.trend) : adc,
-      count:(previous?.count ?? 0) + 1, gaps:(previous?.gaps ?? 0) + missing,
-      averageDelta:delta !== null && !missing && delta >= .8 && delta <= 12 ? .7 * expected + .3 * delta : expected,
+      count:(previous?.count ?? 0) + 1,
+      receivedCount:(previous?.receivedCount ?? 0) + 1,
+      gaps:(previous?.gaps ?? 0) + missing,
+      averageDelta:!rebooted && delta !== null && !missing && delta >= .8 && delta <= 12 ? .7 * expected + .3 * delta : expected,
       history:[...(previous?.history ?? []),sample].slice(-36), lastSeen:now,
     };
     nodes.set(id,node);
-    packetCount++;
+    acceptedCount++;
     if (!previous) log('Dispositivo detectado: ' + id + ' · ' + provenanceLabel(provenance) + '.','success');
     if (rebooted) log('Reinicio detectado en ' + id + ' (boot_id ' + bootId + ').','warn');
     if (missing) log('Salto de continuidad en ' + id + ': ' + missing + ' evento(s) ausente(s) (' + delta.toFixed(1) + ' s).','warn');
@@ -421,7 +483,7 @@
       text(card.querySelector('.node-voltage'),format(node.voltage,2)+' V (pin)');
       text(card.querySelector('.node-temp'),node.temp !== null ? format(node.temp,1)+' °C' : (node.tempRaw !== null ? 'Inválida' : '— °C'));
       text(card.querySelector('.node-freshness'),status === 'online' ? freshness(node) : 'Enlace pausado');
-      text(card.querySelector('.node-count'),node.count + ' muestras');
+      text(card.querySelector('.node-count'),node.count + ' aceptadas (' + node.receivedCount + ' recib.)');
       text(card.querySelector('.node-description'),node.health === 'OK' ? signalDescription(node.adc) : healthDescription(node.health));
       card.dataset.stale = String(age(node) >= 30 || status !== 'online');
       card.dataset.fault = String(!['OK','UNKNOWN'].includes(node.health) || (node.tempRaw !== null && !node.tempValid));
@@ -456,7 +518,7 @@
     const healthBase = healthDescription(node.health);
     text($('detailHealth'),node.tempRaw !== null && !node.tempValid ? healthBase + ' · Temp. inválida (' + node.tempRaw.toFixed(1) + ' °C crudo)' : healthBase);
     text($('detailLastSeen'),clock.format(node.lastSeen)+' · Lima · '+parseSyncLabel(node.syncStatus));
-    text($('detailContinuity'),node.count+' muestras · '+(node.gaps?node.gaps+' saltos detectados':'sin saltos detectados')+(node.eventId?' · '+node.eventId:''));
+    text($('detailContinuity'),node.count+' aceptadas ('+node.receivedCount+' recib.) · '+(node.gaps?node.gaps+' saltos detectados':'sin saltos detectados')+(node.eventId?' · '+node.eventId:''));
     text($('detailHistoryCount'),node.history.length+' muestras');
     if ($('detailBars').dataset.samples !== node.id+node.count) {
       bars($('detailBars'),node.history);
@@ -484,7 +546,8 @@
     $('signalSource').dataset.live = String(status==='online' && !!active.length);
     text($('sourceDescription'),hasPhysical && scope==='auto'?'Mostrando el ESP32 físico con prioridad.':scope==='physical'?'Solo lecturas del hardware ESP32 físico.':active.length?'Mostrando '+active.length+' '+(hasPhysical?'dispositivos del sistema.':(allUnknown?'nodos de origen no declarado.':'nodos virtuales de prueba.')):'El ESP32 físico tendrá prioridad al conectarse.');
     text($('sessionNodes'),status==='online'?[...nodes.values()].filter(n=>age(n)<30).length:0);
-    text($('sessionPackets'),packetCount.toLocaleString('es-PE'));
+    text($('sessionPackets'),acceptedCount.toLocaleString('es-PE'));
+    if ($('sessionReceived')) text($('sessionReceived'),receivedCount.toLocaleString('es-PE'));
     text($('sessionDuration'),status==='online' && connectedSince?duration((Date.now()-connectedSince)/1000):'—');
     renderChart();
     renderNodes();

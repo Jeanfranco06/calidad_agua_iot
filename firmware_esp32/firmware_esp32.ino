@@ -137,8 +137,10 @@ void publishTelemetry() {
     SensorData sensors = readSensors();
     uint64_t uptimeMs = getUptimeMs();
     uint64_t capturedEpochMs = 0;
+    uint64_t syncAgeMs = 0;
+    ClockSyncState syncState = CLOCK_UNSYNCED;
     char capturedIsoUtc[32] = {0};
-    bool ntpSynced = getUtcTimestampMs(&capturedEpochMs, capturedIsoUtc, sizeof(capturedIsoUtc));
+    bool ntpSynced = getUtcTimestampMs(&capturedEpochMs, capturedIsoUtc, sizeof(capturedIsoUtc), &syncState, &syncAgeMs);
 
     char eventId[96];
     snprintf(eventId, sizeof(eventId), "%s:%s:%lu",
@@ -161,24 +163,29 @@ void publishTelemetry() {
     char epochSecStr[24];
     char epochMsStr[28];
     char isoUtcJson[40];
-    const char* syncStatus = ntpSynced ? "NTP_SYNCED" : "UNSYNCED";
-    if (ntpSynced) {
+    char syncAgeStr[24];
+    const char* syncStatus = clockSyncStateName(syncState);
+    bool hasConfirmedOrStaleTime = (syncState == CLOCK_NTP_SYNCED || syncState == CLOCK_NTP_STALE) && (capturedEpochMs > 0);
+    if (hasConfirmedOrStaleTime) {
         snprintf(epochSecStr, sizeof(epochSecStr), "%lu", (unsigned long)(capturedEpochMs / 1000ULL));
         snprintf(epochMsStr, sizeof(epochMsStr), "%llu", (unsigned long long)capturedEpochMs);
         snprintf(isoUtcJson, sizeof(isoUtcJson), "\"%s\"", capturedIsoUtc);
+        snprintf(syncAgeStr, sizeof(syncAgeStr), "%llu", (unsigned long long)syncAgeMs);
     } else {
         snprintf(epochSecStr, sizeof(epochSecStr), "null");
         snprintf(epochMsStr, sizeof(epochMsStr), "null");
         snprintf(isoUtcJson, sizeof(isoUtcJson), "null");
+        snprintf(syncAgeStr, sizeof(syncAgeStr), "null");
     }
 
     Serial.printf(
-        "[ADQUISICION] event_id=%s seq=%lu uptime_ms=%llu ntp=%s utc=%s adc=%d v_pin=%.3f temp_raw=%s temp_valid=%s salud=%s\n",
+        "[ADQUISICION] event_id=%s seq=%lu uptime_ms=%llu ntp=%s sync_age_ms=%s utc=%s adc=%d v_pin=%.3f temp_raw=%s temp_valid=%s salud=%s\n",
         eventId,
         (unsigned long)eventSequence,
         (unsigned long long)uptimeMs,
         syncStatus,
-        ntpSynced ? capturedIsoUtc : "UNSYNCED",
+        syncAgeStr,
+        hasConfirmedOrStaleTime ? capturedIsoUtc : syncStatus,
         sensors.raw_adc,
         sensors.pin_voltage_v,
         tempRawStr,
@@ -218,6 +225,7 @@ void publishTelemetry() {
           "\"captured_at_utc\":%s,"
           "\"uptime_ms\":%llu,"
           "\"clock_sync_status\":\"%s\","
+          "\"ntp_sync_age_ms\":%s,"
           "\"clock_offset_ms\":null,"
           "\"hardware_health\":\"%s\","
           "\"metrics\":{"
@@ -244,6 +252,7 @@ void publishTelemetry() {
         isoUtcJson,
         (unsigned long long)uptimeMs,
         syncStatus,
+        syncAgeStr,
         sensors.hardware_health,
         sensors.turbidity_estimated_ntu,
         tempStr,

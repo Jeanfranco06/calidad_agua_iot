@@ -11,16 +11,11 @@
 
 USE emqx_db;
 
--- 1. Actualizar catálogo oficial de dispositivos hacia entorno doméstico
-INSERT INTO dispositivos (id_dispositivo, nombre_identificador, ubicacion, tipo_nodo, estado_operativo)
+-- 1. Registrar nodos físicos base sin sobrescribir nombre, ubicación, tipo ni estado de filas ya existentes
+INSERT IGNORE INTO dispositivos (id_dispositivo, nombre_identificador, ubicacion, tipo_nodo, estado_operativo)
 VALUES 
     ('ESP32_FISICO_UNT', 'Sensor Cisterna Hogar (ESP32 Físico)', 'Cisterna Hogar', 'FISICO_REAL', 'ACTIVO'),
-    ('ESP32_FISICO_HOGAR', 'Sensor Tanque Residencial (ESP32 DevKit V1)', 'Cisterna Hogar', 'FISICO_REAL', 'ACTIVO')
-ON DUPLICATE KEY UPDATE 
-    nombre_identificador = VALUES(nombre_identificador),
-    ubicacion = VALUES(ubicacion),
-    tipo_nodo = 'FISICO_REAL',
-    estado_operativo = 'ACTIVO';
+    ('ESP32_FISICO_HOGAR', 'Sensor Tanque Residencial (ESP32 DevKit V1)', 'Cisterna Hogar', 'FISICO_REAL', 'ACTIVO');
 
 -- 2. Modificaciones incrementales seguras en la tabla telemetria
 DELIMITER $$
