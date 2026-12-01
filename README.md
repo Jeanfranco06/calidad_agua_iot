@@ -21,6 +21,7 @@ El backend guarda las lecturas, registra comandos y aplica reglas de atención. 
 | `scripts/` | Inicio, diagnóstico MQTT y acceso desde la red local. |
 | `virtual_simulator/` | Backend Python y simulación de sensores, con Dockerfile. |
 | `firmware_esp32/` | Firmware y plantilla de configuración del ESP32. |
+| `docs/` | Guías de respaldo, puesta a punto y verificación física (Etapa 1). |
 | `mobile/` | Aplicación web y sus recursos estáticos. |
 | `mobile-rn/` | Código React Native y proyectos nativos Android/iOS. |
 | `.github/workflows/` | Compilación de la APK Android en GitHub Actions. |
@@ -67,7 +68,7 @@ El script habilita únicamente los puertos de MQTT y del panel para la subred lo
 
 ### Conectar el ESP32
 
-Seguir el cableado de `firmware_esp32/README.md`. Copiar `firmware_esp32/config.h.example` a `firmware_esp32/config.h`, completar Wi-Fi, IPv4 del PC, puerto TCP `1883`, usuario `esp32_nodes` y contraseña `MQTT_PASS_NODES` del `.env`. Compilar y cargar el sketch `firmware_esp32.ino` con Arduino IDE.
+Seguir el cableado de `firmware_esp32/README.md`. Para actualizar un montaje existente con las mejoras de trazabilidad de la Etapa 1, consultar [docs/PUESTA_A_PUNTO_ETAPA_1.md](docs/PUESTA_A_PUNTO_ETAPA_1.md). Copiar `firmware_esp32/config.h.example` a `firmware_esp32/config.h`, completar Wi-Fi, IPv4 del PC, puerto TCP `1883`, usuario `esp32_nodes` y contraseña `MQTT_PASS_NODES` del `.env`. Compilar y cargar el sketch `firmware_esp32.ino` con Arduino IDE.
 
 `SIMULATE_PHYSICAL_NODE=false` evita que un nodo simulado utilice el identificador del ESP32. Los tres nodos virtuales siguen funcionando. Para simular también el nodo físico durante una demostración sin hardware, establecer `SIMULATE_PHYSICAL_NODE=true` en `.env` y ejecutar de nuevo el inicio. No activar esa opción mientras se use un ESP32 con el mismo identificador.
 
