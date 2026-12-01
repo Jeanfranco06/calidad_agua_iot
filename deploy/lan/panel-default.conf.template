@@ -1,0 +1,17 @@
+server {
+    listen 80;
+    server_name _;
+
+    # Sirve la configuracion LAN dinamica sin modificar ./mobile montado en solo lectura
+    location = /config.js {
+        default_type application/javascript;
+        add_header Cache-Control "no-store";
+        return 200 "window.TURBISENSE_CONFIG={mode:'lan',brokerUrl:'${PANEL_BROKER_WS_URL}'};\n";
+    }
+
+    location / {
+        root /usr/share/nginx/html;
+        index index.html;
+        try_files $uri $uri/ /index.html;
+    }
+}

@@ -10,6 +10,10 @@ param (
     [string]$EmqxApiUrl = "http://localhost:18084/api/v5",
     [string]$AdminUser = "admin",
     [string]$AdminPass = "public",
+    [string]$EnvFile = "",
+    [string]$DbHost = "",
+    [int]$DbPort = 0,
+    [string]$DbName = "",
     [switch]$Rollback,
     [switch]$StatusOnly
 )
@@ -17,7 +21,11 @@ param (
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $ScriptDir)
-$EnvPath = Join-Path $RepoRoot ".env"
+if ($EnvFile -and $EnvFile.Trim() -ne "") {
+    $EnvPath = if ([System.IO.Path]::IsPathRooted($EnvFile)) { $EnvFile } else { [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $EnvFile)) }
+} else {
+    $EnvPath = Join-Path $RepoRoot ".env"
+}
 
 Write-Host "=== CONFIGURACION DE SEGURIDAD EMQX 5.8 (Authn y Authz MySQL) ===" -ForegroundColor Cyan
 
@@ -128,19 +136,24 @@ Get-Content $EnvPath | ForEach-Object {
 
 $roUser = $envMap["EMQX_RO_DB_USER"]
 $roPass = $envMap["EMQX_RO_DB_PASS"]
+$resolvedDbHost = if ($DbHost -and $DbHost.Trim() -ne "") { $DbHost.Trim() } elseif ($envMap["DB_HOST"]) { $envMap["DB_HOST"] } else { "mysql_server" }
+$resolvedDbPort = if ($DbPort -gt 0) { $DbPort } elseif ($envMap["DB_PORT"]) { [int]$envMap["DB_PORT"] } else { 3306 }
+$resolvedDbName = if ($DbName -and $DbName.Trim() -ne "") { $DbName.Trim() } elseif ($envMap["DB_NAME"]) { $envMap["DB_NAME"] } else { "emqx_db" }
+$mysqlServerAddr = "${resolvedDbHost}:${resolvedDbPort}"
 
 if (-not $roUser -or -not $roPass) {
-    Write-Host "Error: Credenciales de consulta emqx_ro_user no encontradas en .env." -ForegroundColor Red
+    Write-Host "Error: Credenciales de consulta emqx_ro_user no encontradas en $EnvPath." -ForegroundColor Red
     exit 1
 }
 
+Write-Host "Destino MySQL EMQX : $mysqlServerAddr (base: $resolvedDbName)" -ForegroundColor Gray
 Write-Host "`n[1/4] Configurando Autenticacion Basada en Contrasenas (password_based:mysql)..." -ForegroundColor Yellow
 
 $authnPayload = @{
     mechanism = "password_based"
     backend = "mysql"
-    server = "mysql_server:3306"
-    database = "emqx_db"
+    server = $mysqlServerAddr
+    database = $resolvedDbName
     username = $roUser
     password = $roPass
     pool_size = 8
@@ -191,8 +204,8 @@ Write-Host "`n[3/4] Configurando Fuente de Autorizacion MySQL (authz:mysql)..." 
 $authzSourcePayload = @{
     type = "mysql"
     enable = $true
-    server = "mysql_server:3306"
-    database = "emqx_db"
+    server = $mysqlServerAddr
+    database = $resolvedDbName
     username = $roUser
     password = $roPass
     pool_size = 8

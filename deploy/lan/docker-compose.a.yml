@@ -1,0 +1,30 @@
+name: calidad_agua_iot_lan_a
+
+networks:
+  emqxnet_lan_a:
+    name: emqxnet_lan_a
+    driver: bridge
+
+volumes:
+  emqx_data:
+    driver: local
+
+services:
+  # Broker MQTT EMQX en Laptop A (autentica contra MySQL publicado en Laptop B)
+  emqx:
+    image: emqx/emqx:5.8.0
+    container_name: emqx_broker
+    hostname: node1.emqxnet
+    restart: "no"
+    ports:
+      - "1883:1883"    # Puerto anfitrion 1883 -> 1883 interno: MQTT TCP (ESP32 y backend de C)
+      - "8084:8083"    # Puerto anfitrion 8084 -> 8083 interno: MQTT WebSocket (panel web / APK)
+      - "18084:18083"  # Puerto anfitrion 18084 -> 18083 interno: Consola / API EMQX local en A
+    environment:
+      - EMQX_NODE_NAME=emqx@node1.emqxnet
+      - EMQX_DASHBOARD__DEFAULT_USERNAME=admin
+      - EMQX_DASHBOARD__DEFAULT_PASSWORD=public
+    volumes:
+      - emqx_data:/opt/emqx/data
+    networks:
+      - emqxnet_lan_a

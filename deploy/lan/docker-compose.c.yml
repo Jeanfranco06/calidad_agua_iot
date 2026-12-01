@@ -1,0 +1,48 @@
+name: calidad_agua_iot_lan_c
+
+networks:
+  emqxnet_lan_c:
+    name: emqxnet_lan_c
+    driver: bridge
+
+services:
+  # Backend Python en Laptop C (conecta a EMQX de Laptop A y MySQL de Laptop B)
+  virtual_nodes:
+    build:
+      context: ../../virtual_simulator
+    container_name: iot_virtual_nodes
+    restart: "no"
+    environment:
+      - TZ=America/Lima
+      - BROKER_HOST=${BROKER_HOST:?Define BROKER_HOST=IP_A en deploy/lan/.env.c}
+      - BROKER_PORT=${BROKER_PORT:-1883}
+      - DB_HOST=${DB_HOST:?Define DB_HOST=IP_B en deploy/lan/.env.c}
+      - DB_PORT=${DB_PORT:-3307}
+      - DB_USER=${DB_USER:-emqx_user}
+      - DB_PASSWORD=${DB_PASSWORD:-emqx_pass}
+      - DB_NAME=${DB_NAME:-emqx_db}
+      - MQTT_USER_NODES=${MQTT_USER_NODES:-esp32_nodes}
+      - MQTT_PASS_NODES=${MQTT_PASS_NODES}
+      - MQTT_USER_BACKEND=${MQTT_USER_BACKEND:-backend_rules}
+      - MQTT_PASS_BACKEND=${MQTT_PASS_BACKEND}
+      - ENABLE_VIRTUAL_NODES=${ENABLE_VIRTUAL_NODES:-false}
+      - SIMULATE_PHYSICAL_NODE=${SIMULATE_PHYSICAL_NODE:-false}
+      - BACKEND_CLOCK_SYNC_STATUS=${BACKEND_CLOCK_SYNC_STATUS:-UNVERIFIED}
+      - BACKEND_CLOCK_EVIDENCE=${BACKEND_CLOCK_EVIDENCE:-}
+    networks:
+      - emqxnet_lan_c
+
+  # Panel web TurbiSense servido desde Laptop C, configurado para conectar al WebSocket de Laptop A
+  mobile_app:
+    image: nginx:1.27-alpine
+    container_name: water_mobile_app
+    restart: "no"
+    ports:
+      - "8086:80"  # Puerto anfitrion 8086 -> 80 interno: Panel web HTTP en C
+    environment:
+      - PANEL_BROKER_WS_URL=${PANEL_BROKER_WS_URL:-}
+    volumes:
+      - ../../mobile:/usr/share/nginx/html:ro
+      - ./panel-default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    networks:
+      - emqxnet_lan_c
